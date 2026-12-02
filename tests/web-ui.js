@@ -30,6 +30,7 @@ export async function verifyWebUi() {
     const value = (selector, text) => { find(selector).value = text; };
     const rows = () => find('#items').textContent;
     await waitFor(() => find('#create') && !find('#create').disabled, 'Web app did not open');
+    check(find('#remember-token-label').hidden, 'Ordinary browsers must not offer native credential storage');
     click('#create');
     value('#item-form [name="title"]', 'Local sample');
     value('#item-form [name="kind"]', 'project');
@@ -106,5 +107,47 @@ export async function verifyWebUi() {
       conflictCheck, 'PWA opens the cached app and data when its server is unavailable'];
   } finally {
     iframe.remove();
+  }
+}
+
+export async function verifyAndroidCredentialUi() {
+  const iframe = browser.document.createElement('iframe');
+  iframe.title = 'Simulated Android workspace';
+  browser.tasktriaTestNativeVault = new Map();
+  browser.document.body.append(iframe);
+  try {
+    function load() {
+      return new Promise(resolve => {
+        iframe.addEventListener('load', resolve, { once: true });
+        iframe.src = '/android-preview/';
+      });
+    }
+    const find = selector => iframe.contentDocument.querySelector(selector);
+    await load();
+    await waitFor(() => find('#create') && !find('#create').disabled, 'Simulated Android app did not start');
+    find('#connection').click();
+    check(!find('#remember-token-label').hidden && !find('#remember-token').checked, 'Remember token must be opt-in');
+    find('[name="repository"]').value = 'example/tasktria-data';
+    find('[name="token"]').value = 'test-browser-token';
+    find('#remember-token').checked = true;
+    find('#sync-form').requestSubmit();
+    await waitFor(() => find('#sync-status').textContent.includes('Synced'), 'Android simulation did not connect');
+    check(browser.tasktriaTestNativeVault.has('43:tasktria-data'), 'Remember omitted the native credential call');
+    check(!JSON.stringify(iframe.contentWindow.localStorage).includes('test-browser-token'), 'Android UI stored token on Web');
+    await load();
+    await waitFor(() => find('#sync-status').textContent.includes('Synced'), 'Android UI did not resume with the saved token');
+    find('#connection').click();
+    find('#disconnect').click();
+    await waitFor(() => !find('#settings').open && !browser.tasktriaTestNativeVault.size, 'Disconnect did not forget the token');
+    await load();
+    await waitFor(() => find('#sync-status').textContent.includes('Offline'), 'Android UI did not reopen offline');
+    check(iframe.contentWindow.tasktriaTestProvider().apiCalls === 0, 'Android UI reused a deleted token');
+    find('#connection').click();
+    find('#local').click();
+    await waitFor(() => find('#profile').textContent === 'Local workspace', 'Fallback to local workspace failed');
+    return 'Android bridge simulation saves, restores and forgets an opt-in token';
+  } finally {
+    iframe.remove();
+    delete browser.tasktriaTestNativeVault;
   }
 }

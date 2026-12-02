@@ -14,6 +14,7 @@
     "test:browser": "pnpm run build:web && node tests/browser-smoke.mjs",
     "build:web": "pnpm run build && node apps/web/build.mjs",
     "web": "pnpm run build:web && node apps/web/serve.mjs",
+    "prepare:android": "pnpm run build:web && pnpm --filter @tasktria/android prepare:android",
     "cli": "node apps/cli/dist/main.js"
   },
   "devDependencies": {

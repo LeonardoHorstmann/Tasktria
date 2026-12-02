@@ -1,0 +1,16 @@
+{
+  "appId": "org.tasktria.preview",
+  "appName": "Tasktria",
+  "webDir": "../web/dist",
+  "server": {
+    "hostname": "localhost",
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": []
+  },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false,
+    "loggingBehavior": "none"
+  }
+}

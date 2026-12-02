@@ -13,6 +13,7 @@
   <script type="importmap">
   {
     "imports": {
+      "@capacitor/core": "./modules/capacitor/index.js",
       "@tasktria/core": "./modules/core/index.js",
       "@tasktria/github": "./modules/github/index.js",
       "@tasktria/local-web": "./modules/local-web/index.js",
@@ -91,6 +92,7 @@
       <label>Repository<input name="repository" placeholder="Owner/repository" spellcheck="false" required></label>
       <label>Branch<input name="branch" value="tasktria-data" required spellcheck="false"></label>
       <label>GitHub token<input name="token" type="password" autocomplete="off" required aria-describedby="token-help"></label>
+      <label class="checkbox" id="remember-token-label" hidden><input id="remember-token" type="checkbox"> Remember token on this device</label>
       <p class="aux" id="token-help">The token stays in memory until you leave this page or disconnect.</p>
       <p id="settings-error" class="error" role="alert"></p>
       <footer><button type="button" id="local" class="secondary">Open local workspace</button><button type="button" id="disconnect" class="secondary" hidden>Disconnect</button><button class="primary" type="submit">Connect</button></footer>

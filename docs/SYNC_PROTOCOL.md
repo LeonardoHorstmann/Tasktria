@@ -29,7 +29,7 @@ The shared TypeScript GitHub adapter takes a `GitHubTokenProvider` and handles a
 | Client | Token source |
 | --- | --- |
 | Linux CLI | `TASKTRIA_GITHUB_TOKEN` in the local process environment. Implemented |
-| Android | Planned app-private encrypted storage with an Android Keystore-backed key. [Android Keystore](https://developer.android.com/privacy-and-security/keystore) |
+| Android | The Android preview supplies the same token in GitHub settings, with opt-in encrypted storage backed by Android Keystore. Device verification is pending. [Android preview](ANDROID.md). [Android Keystore](https://developer.android.com/privacy-and-security/keystore) |
 | Web | Open **GitHub settings** and enter the repository, branch and token. The token stays in memory for the current page. The application bundle, IndexedDB and browser storage exclude the token. The public GitHub endpoint permitted the required CORS preflight. Private authenticated Web requests still need a live check |
 
 ## Connect the CLI

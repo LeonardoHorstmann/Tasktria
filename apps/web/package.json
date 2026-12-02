@@ -4,6 +4,7 @@
   "type": "module",
   "license": "GPL-3.0-only",
   "dependencies": {
+    "@capacitor/core": "8.6.3",
     "@tasktria/core": "workspace:*",
     "@tasktria/github": "workspace:*",
     "@tasktria/local-web": "workspace:*"

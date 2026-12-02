@@ -10,7 +10,7 @@ This tracker follows the stages named in the supplied README. The checkout initi
 | Recurrence, alerts and notification center | Pending | No implementation | None | Verify recurrence rules, time zones and reminder acceptance criteria, then implement recurrence in the shared core | 0 executed, 0 passed, 0 failed | Alert and backup specification absent |
 | Linux interactive TUI | Pending | Plain-text CLI provides the underlying workflows | None | Confirm keyboard workflows and terminal fallback criteria, then build the first interactive view | 0 TUI tests executed, 0 passed, 0 failed | Supported terminal matrix unverified |
 | Responsive Web PWA | Ongoing | Branded UI, editor and views, GitHub settings, durable conflict review, offline app shell and manifest | Live and device verification pending | Verify authenticated Web sync and installation on a device. Add remaining editing workflows | 15 browser checks passed in each engine. Chrome reported zero installability errors | Local build. Release deployment, device installation and permissions remain open |
-| Android APK and native integration | Pending | Platform-independent core and SVG masters available | None | Test an Android storage round trip and shared-core query in a WebView | 0 Android tests executed, 0 passed, 0 failed | Java is available. Android SDK, Gradle and ADB were absent from the checked tool paths. Device runtime, signing, packaging and application ID remain open |
+| Android APK and native integration | Ongoing | Capacitor host, offline assets, Android Keystore token bridge, signed debug APK | Device validation pending | Run credential instrumentation and the first authenticated GitHub round trip on Android | App and instrumentation APKs built. Signature and package settings verified. Simulated bridge passed in both browsers. No native device tests executed | Preview package ID is provisional. Device, ADB and release signing are pending |
 | Optional backup, cross-platform testing and release automation | Pending | GPL-3.0-only license and package metadata, reproducible workspace lockfile | None | Verify backup format and restore invariants, then test import/export on synthetic data | 0 backup or release tests executed, 0 passed, 0 failed | Backup specification absent. Release targets and credential flows remain open |
 
 ## Validation history
@@ -56,8 +56,8 @@ The current implementation uses a provisional sync protocol. The original protoc
 | --- | --- |
 | Frozen offline install, forced five-package build, typecheck and lint | Passed |
 | Full Node regression suite | 68 executed, 68 passed, 0 failed, 0 skipped. Includes four connected CLI subprocess cases and private repository ID discovery |
-| Chrome 144 browser suite | 15 executed, 15 passed, 0 failed |
-| WebKitGTK 2.48.5 browser suite | 15 executed, 15 passed, 0 failed |
+| Chrome 144 browser suite | 16 executed, 16 passed, 0 failed |
+| WebKitGTK 2.48.5 browser suite | 16 executed, 16 passed, 0 failed |
 
 Work-item reconciliation now merges independent fields and preserves competing changes for review. Tests cover optional field removal, explicit null, a zero estimate, identical concurrent edits and changes that would create a hierarchy cycle. The sync stage stays **Ongoing**. Conflict inspection and resolution are verified against a synthetic remote. The initial branch commit is verified over SSH and the CLI saved a verified live connection. Live publication and an authenticated Web round trip remain open.
 
@@ -90,3 +90,9 @@ The supplied private repository was empty. With user authorization, its `tasktri
 **Done** against browser acceptance. Both engines forced the app server to return HTTP 503, reopened Tasktria from the static cache and recovered its IndexedDB workspace. Conflict tests surfaced both versions, retained the queued edit before review and applied the selected outcome through the shared engine. The cache contained only same-origin application assets and no Authorization headers. The build generated the 192px and 512px PNGs and a maskable launcher icon from the supplied SVG.
 
 The first Chrome installability probe evaluated before the page was ready. Waiting until the service worker took control yielded an empty error list on the production localhost server. This verifies Chrome's reported criteria. An interactive installation and device launch remain unverified. Final checks passed 68 Node tests, 15 checks in each browser, TypeScript and lint.
+
+## Android host and credential increment
+
+**Done for debug packaging.** The pinned Capacitor 8 generator packages the shared Web application and the native Android credential bridge in a generated host. Its provisional app ID is `org.tasktria.preview`. The credential bridge stores opt-in tokens with AES-GCM in the app's no-backup directory. Native logging and WebView debugging are disabled. Chrome and WebKitGTK each passed the simulated bridge workflow for remember, restore and forget. Native credential instrumentation is ready for a device.
+
+A temporary JDK 21, Gradle 8.14.3, Android SDK platform 36 and build tools 35.0.0 were used. The first native builds identified the missing JDK and SDK. A broad instrumentation build also hit duplicate Kotlin classes in Capacitor's own test module. The app-specific commands `:app:assembleDebug` and `:app:assembleDebugAndroidTest` both passed. The APK signature verified and the packaged manifest and Capacitor configuration retained the security settings. The Android roadmap stage remains **Ongoing** until a device runs the app, credential instrumentation and live sync. All 68 Node tests passed, and Chrome and WebKitGTK each passed 16 checks.

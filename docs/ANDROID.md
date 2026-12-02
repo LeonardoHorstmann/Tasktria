@@ -1,0 +1,24 @@
+# Tasktria Android preview
+
+The preview reuses the Web workspace and wraps it in a Capacitor Android app. Its provisional application ID is `org.tasktria.preview`. The app includes its UI assets, so it can open offline without a local Web server. It needs an updated Android System WebView.
+
+## Build a debug APK
+
+The build machine needs Node.js 24, pnpm, JDK 21, Android SDK platform 36 and build tools 35.0.0. The pinned Capacitor generator creates the native host and Gradle wrapper in the ignored `apps/android/android/` directory. Keep native source changes in `apps/android/native/`.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm prepare:android
+cd apps/android/android
+./gradlew :app:assembleDebug
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Copy it to a test phone and open it there to install the preview. To build the app's instrumentation APK, run `./gradlew :app:assembleDebugAndroidTest`. To execute those tests, attach an Android device or start an emulator and run `./gradlew :app:connectedDebugAndroidTest`. The test uses synthetic tokens and verifies profile separation, replacement and deletion.
+
+## Configure GitHub
+
+Open **GitHub settings** in the app. Enter your repository, branch and scoped GitHub token. Select **Remember token on this device** to restore synchronization after the app restarts. A saved token is encrypted with an Android Keystore AES-GCM key and stored in the app's no-backup directory. The shared GitHub adapter gets the token on demand. Use **Disconnect and forget token** to remove the saved credential. Workspace data remains available offline.
+
+The Android host disables mixed content, WebView remote debugging and Capacitor logging, including logging of native bridge arguments. Both APKs built successfully. The app APK signature was verified. Keystore instrumentation and live sync still need an Android device or emulator. Release signing and package identity remain open. [Progress tracker](PROGRESS.md)
+
+[Capacitor Android setup](https://capacitorjs.com/docs/v8/getting-started/environment-setup) · [Android Keystore](https://developer.android.com/privacy-and-security/keystore)

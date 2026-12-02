@@ -6,6 +6,7 @@ import {
 import { discoverGitHubTarget, GitHubTransport, gitHubTargetSchema, type GitHubTarget } from '@tasktria/github';
 import { IndexedDbStore } from '@tasktria/local-web';
 import { renderConflicts } from './conflicts.js';
+import { canRememberToken, isAndroid, recoverToken, rememberToken, removeToken } from './credentials.js';
 
 function element<T extends HTMLElement>(selector: string): T {
   const match = document.querySelector<T>(selector);
@@ -32,6 +33,12 @@ const settings = element<HTMLDialogElement>('#settings');
 const syncForm = element<HTMLFormElement>('#sync-form');
 const settingsError = element('#settings-error');
 const disconnect = element<HTMLButtonElement>('#disconnect');
+const remember = element<HTMLInputElement>('#remember-token');
+element('#remember-token-label').hidden = !canRememberToken;
+if (canRememberToken) {
+  element('#token-help').textContent = 'You can save the token in encrypted storage on this Android device.';
+}
+
 const conflicts = element<HTMLDialogElement>('#conflicts');
 const reviewButton = element<HTMLButtonElement>('#review-conflicts');
 const list = element('#conflict-list');
@@ -157,7 +164,8 @@ async function refresh() {
 function showWorkspace() {
   profile.textContent = target ? target.owner + '/' + target.repository + ' · ' + target.branch : 'Local workspace';
   status.textContent = session ? 'Checking GitHub…' : target ? 'Offline · sign in to sync' : 'Stored in this browser';
-  disconnect.hidden = !session;
+  disconnect.hidden = !session && !(canRememberToken && target);
+  disconnect.textContent = canRememberToken ? 'Disconnect and forget token' : 'Disconnect';
 }
 
 function openEditor(item?: WorkItem) {
@@ -267,6 +275,13 @@ function startSession(active: IndexedDbStore, transport: GitHubTransport) {
   }, { pollConflicts: true });
 }
 
+function resumeSession(active: IndexedDbStore, connectedTarget: GitHubTarget, supplied: string) {
+  let token = supplied;
+  forgetToken = () => { token = ''; };
+  session = startSession(active, new GitHubTransport(connectedTarget, () => token));
+  showWorkspace();
+}
+
 async function stopSession() {
   const current = session;
   session = undefined;
@@ -308,6 +323,7 @@ settingsButton.addEventListener('click', () => {
   formControl(syncForm, 'repository').value = target ? target.owner + '/' + target.repository : '';
   formControl(syncForm, 'branch').value = target?.branch ?? 'tasktria-data';
   formControl(syncForm, 'token').value = '';
+  remember.checked = false;
   settings.showModal();
 });
 
@@ -323,7 +339,7 @@ syncForm.addEventListener('submit', async event => {
   const password = formControl<HTMLInputElement>(syncForm, 'token');
   let token = password.value.trim();
   password.value = '';
-  const tokenProvider = () => token;
+  const saveOnDevice = remember.checked;
   try {
     const name = formControl(syncForm, 'repository').value.trim().toLowerCase();
     const branch = formControl(syncForm, 'branch').value.trim();
@@ -332,14 +348,14 @@ syncForm.addEventListener('submit', async event => {
     const known = target && [target.owner, target.repository].join('/').toLowerCase() === name;
     const nextTarget = known
       ? { ...target!, branch }
-      : await discoverGitHubTarget({ owner, repository, branch }, tokenProvider);
-    const transport = new GitHubTransport(nextTarget, tokenProvider);
-    await transport.pull();
+      : await discoverGitHubTarget({ owner, repository, branch }, () => token);
+    await new GitHubTransport(nextTarget, () => token).pull();
     await switchWorkspace(nextTarget);
     if (!store) throw new Error('Workspace unavailable.');
-    forgetToken = () => { token = ''; };
-    session = startSession(store, transport);
-    showWorkspace();
+    if (saveOnDevice) await rememberToken(nextTarget, token);
+    else await removeToken(nextTarget);
+    resumeSession(store, nextTarget, token);
+    token = '';
     settings.close();
   } catch (error) {
     token = '';
@@ -352,7 +368,12 @@ syncForm.addEventListener('submit', async event => {
 
 for (const [id, change] of [
   ['#local', () => switchWorkspace()],
-  ['#disconnect', async () => { await stopSession(); await refresh(); showWorkspace(); }],
+  ['#disconnect', async () => {
+    await stopSession();
+    showWorkspace();
+    if (target) await removeToken(target);
+    await refresh();
+  }],
 ] as const) {
   element(id).addEventListener('click', async () => {
     if (busy) return;
@@ -375,12 +396,22 @@ try {
   const remembered = localStorage.getItem(connectionChoice);
   await switchWorkspace(remembered ? gitHubTargetSchema.parse(JSON.parse(remembered)) : undefined);
   create.disabled = false;
+  const active = store;
+  const savedTarget = target;
+  if (active && savedTarget && canRememberToken) {
+    try {
+      const token = await recoverToken(savedTarget);
+      if (token && store === active && !session && !busy) resumeSession(active, savedTarget, token);
+    } catch {
+      workspaceError.textContent = 'The saved token could not be opened. Enter a new token in GitHub settings.';
+    }
+  }
 } catch (error) {
   status.textContent = 'Workspace unavailable';
   workspaceError.textContent = message(error);
 }
 
-if ('serviceWorker' in navigator) {
+if (!isAndroid && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register(new URL('../sw.js', import.meta.url), { updateViaCache: 'none' })
     .catch(() => { /* IndexedDB remains available when the browser cannot cache the app. */ });
 }

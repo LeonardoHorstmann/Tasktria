@@ -53,7 +53,7 @@ The planned feature set includes:
 
 The Linux client is designed to be independent of the distribution, shell, desktop environment and terminal emulator, subject to supported runtime and terminal capabilities. A plain-text CLI remains available when interactive terminal features are unavailable.
 
-The Android APK is compiled outside the device and distributed as a release artifact. Generated binaries are not committed to Git.
+The Android APK is compiled outside the device. The preview reuses the Web UI and adds encrypted token storage. Build commands and verification status are documented in the [Android preview guide](docs/ANDROID.md).
 
 ## Run the local CLI
 

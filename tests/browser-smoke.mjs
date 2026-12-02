@@ -39,23 +39,24 @@ const server = createServer(async (request, response) => {
       response.writeHead(503).end();
       return;
     }
-    if (path === '/web-ui.js' || path === '/web-ui-provider.js') {
+    if (['/web-ui.js', '/web-ui-provider.js', '/android-bridge-provider.js'].includes(path)) {
       response.setHeader('Content-Type', 'text/javascript');
       response.end(await readFile(join(root, 'tests', path)));
       return;
     }
-    if (path === '/web/' || path === '/web/index.html') {
+    if (['/web/', '/web/index.html', '/android-preview/'].includes(path)) {
       const html = await readFile(join(root, 'apps/web/dist/index.html'), 'utf8');
       response.setHeader('Content-Type', 'text/html');
-      response.end(html.replace('</head>', '<script src="/web-ui-provider.js"></script></head>'));
+      const provider = path === '/android-preview/' ? '<script src="/android-bridge-provider.js"></script>' : '';
+      response.end(html.replace('</head>', provider + '<script src="/web-ui-provider.js"></script></head>'));
       return;
     }
-    if (/^\/web\/(?:[\w-]+\/)*[\w-]+\.(?:js|svg|css|png|webmanifest)$/.test(path)) {
+    if (/^\/(?:web|android-preview)\/(?:[\w-]+\/)*[\w-]+\.(?:js|svg|css|png|webmanifest)$/.test(path)) {
       const type = {
         js: 'text/javascript', svg: 'image/svg+xml', css: 'text/css', png: 'image/png', webmanifest: 'application/manifest+json',
       }[path.split('.').at(-1)];
       response.setHeader('Content-Type', type);
-      response.end(await readFile(join(root, 'apps/web/dist', path.slice('/web/'.length))));
+      response.end(await readFile(join(root, 'apps/web/dist', path.split('/').slice(2).join('/'))));
       return;
     }
     if (path === '/' || path === '/indexeddb-contract.js') {
@@ -93,7 +94,7 @@ try {
   const report = JSON.parse(await completion.promise);
   assert.ok(!report.error, report.error);
   await fixture.verify(report.interop);
-  assert.equal(report.passed.length, 15);
+  assert.equal(report.passed.length, 16);
   for (const name of report.passed) process.stdout.write('PASS ' + name + '\n');
   process.stdout.write(engine + ': ' + report.passed.length + ' browser checks passed\n');
 } finally {

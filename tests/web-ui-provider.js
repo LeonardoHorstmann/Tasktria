@@ -22,7 +22,7 @@ globalThis.fetch = async (input, request) => {
       request.headers.Authorization !== 'Bearer test-browser-token') throw new Error('Unexpected API request in browser test');
   const path = url.pathname.slice('/repos/example/tasktria-data'.length);
   if (request.method === 'GET') {
-    if (!path) return globalThis.Response.json({ id: 42, full_name: 'example/tasktria-data', private: true });
+    if (!path) return globalThis.Response.json({ id: globalThis.androidBridge ? 43 : 42, full_name: 'example/tasktria-data', private: true });
     if (path === '/git/ref/heads/tasktria-data') {
       return globalThis.Response.json({ ref, object: { sha: revision, type: 'commit' } });
     }

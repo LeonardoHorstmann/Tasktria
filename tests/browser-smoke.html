@@ -44,7 +44,8 @@ try {
     throw new Error('Shared adapter failed to use the browser token provider');
   }
   passed.push('shared GitHub adapter uses a browser-supplied bearer token on demand');
-  const { verifyWebUi } = await import('/web-ui.js');
+  const { verifyAndroidCredentialUi, verifyWebUi } = await import('/web-ui.js');
+  passed.push(await verifyAndroidCredentialUi());
   passed.push(...await verifyWebUi());
   result = { passed, interop };
 } catch (error) {

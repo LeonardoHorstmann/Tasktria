@@ -10,6 +10,8 @@ await mkdir(output, { recursive: true });
 const copies = {
   '.': 'apps/web/public',
   branding: 'assets/branding',
+  'modules/capacitor/index.js': 'apps/web/node_modules/@capacitor/core/dist/index.js',
+  'modules/capacitor/LICENSE': 'apps/web/node_modules/@capacitor/core/LICENSE',
   'modules/core': 'packages/core/dist',
   'modules/github': 'packages/github/dist',
   'modules/local-web': 'packages/local-web/dist',
