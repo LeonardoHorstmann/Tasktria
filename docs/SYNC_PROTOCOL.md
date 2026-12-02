@@ -1,36 +1,64 @@
 # Tasktria synchronization prototype
 
-The shared engine exchanges a validated snapshot and stable operation receipts through the transport port. Its current GitHub adapter has been exercised with simulated GitHub responses. A separate test exercises the concurrency contract with a temporary local Git repository. The CLI uses the local queue today. Live configuration and activation are pending.
+The shared engine exchanges a validated snapshot and stable operation receipts through the transport port. Its current GitHub adapter has been exercised with simulated GitHub responses. A separate test exercises the concurrency contract with a temporary local Git repository. The CLI supports an opt-in GitHub connection. Its connected workflows are verified with simulated responses. An authenticated live round trip is pending.
 
 ## Repository preparation for a live test
 
-1. In GitHub, choose **New repository** and create a **private** repository named `tasktria-data` under your account. Initialize it with a README. Use a dedicated repository separate from the Tasktria source. [GitHub repository creation guide](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-new-repository)
-2. Create a branch named `tasktria-data` from the default branch. On that branch, create `tasktria-state.json` at the root with this empty seed.
+The supplied repository `LeonardoHorstmann/Tasktria-InternalMem` is initialized. Its default branch is `tasktria-data`. SSH verification confirmed that it points to commit `a251145` with the empty `tasktria-state.json` shown below. The same seed can initialize a different dedicated private repository.
 
-   ```json
-   {
-     "format": "tasktria-sync-v1",
-     "state": {
-       "version": 1,
-       "categories": [],
-       "items": [],
-       "fields": [],
-       "comments": []
-     },
-     "receipts": []
-   }
-   ```
+```json
+{
+  "format": "tasktria-sync-v1",
+  "state": {
+    "version": 1,
+    "categories": [],
+    "items": [],
+    "fields": [],
+    "comments": []
+  },
+  "receipts": []
+}
+```
 
-3. Record the repository owner, name, and branch. The numeric repository ID is returned by GitHub's authenticated repository metadata endpoint. For the future live test, provide the `OWNER/tasktria-data` name and branch. Keep any access token on the test device. [GitHub repository metadata API](https://docs.github.com/en/rest/repos/repos#get-a-repository)
+## Shared token authentication
 
-These steps prepare the remote prototype. They contain no task records and require no SQLite upload. Use a synthetic task and a separate local data directory for initial live testing.
+Tasktria authenticates to the GitHub REST API over HTTPS with a bearer token. In your GitHub account settings, create a **fine-grained personal access token** with the repository selected under **Only select repositories**. Give it **Contents: Read and write** for synchronization. GitHub handles repository access and token revocation. [GitHub token setup](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) · [GitHub reference permissions](https://docs.github.com/en/rest/git/refs#update-a-reference)
+
+The shared TypeScript GitHub adapter takes a `GitHubTokenProvider` and handles authentication, repository validation and transport for all clients. The same token can work across the three clients. Separate tokens make it possible to revoke access for one client independently. Token values stay on the device that uses them. Task snapshots, receipts, backups and build artifacts exclude credentials.
+
+| Client | Token source |
+| --- | --- |
+| Linux CLI | `TASKTRIA_GITHUB_TOKEN` in the local process environment. Implemented |
+| Android | Planned app-private encrypted storage with an Android Keystore-backed key. [Android Keystore](https://developer.android.com/privacy-and-security/keystore) |
+| Web | Open **GitHub settings** and enter the repository, branch and token. The token stays in memory for the current page. The application bundle, IndexedDB and browser storage exclude the token. The public GitHub endpoint permitted the required CORS preflight. Private authenticated Web requests still need a live check |
+
+## Connect the CLI
+
+Use a fresh local data directory for the first test. Connection validates the private repository, branch and snapshot, then stores the repository ID and initial snapshot in the local database. The existing standalone database remains usable at its original path. Tasktria looks up the repository ID directly using the token. Pass an explicit `--repo-id` if you already know the numeric ID.
+
+```bash
+repo=LeonardoHorstmann/Tasktria-InternalMem
+read -r -s -p 'GitHub token: ' TASKTRIA_GITHUB_TOKEN
+printf '\n'
+export TASKTRIA_GITHUB_TOKEN
+export TASKTRIA_DATA_DIR="$HOME/.local/share/tasktria-sync-test"
+./bin/tasktria sync connect "$repo" --branch tasktria-data
+./bin/tasktria sync run
+./bin/tasktria sync status
+```
+
+A successful connection adopts the initial snapshot. Subsequent edits commit locally and attempt to sync. Ordinary reads also attempt reconciliation so they can retrieve remote changes and retry queued edits. `--offline` skips network use for one command. `tasktria sync watch` runs foreground polling and retries. `sync status` reads the local queue and connection settings. Set up a separate fresh data directory on another device and use a synthetic task for the first round trip.
+
+## Connect the Web workspace
+
+Open the local Web workspace on [localhost](http://127.0.0.1:4173/) after starting `pnpm web`. In **GitHub settings**, enter `LeonardoHorstmann/Tasktria-InternalMem`, keep the `tasktria-data` branch, and enter the same scoped token you used for the CLI or another token scoped to the same repository. Click **Connect**. The Web app uses a separate IndexedDB workspace for each repository ID and branch. **Disconnect** forgets the token and keeps the selected workspace available offline. **Open local workspace** opens the standalone workspace.
 
 ## Publication and retry
 
 - The client configures the owner, repository name, pinned numeric repository ID and branch. It supplies a device-local token provider to the transport. The adapter checks repository privacy and identity before reading or writing snapshots. It sends credentials only to the fixed GitHub API host and rejects redirects.
 - The branch points to a commit whose snapshot holds both the state and receipt IDs. The transport resolves the head once and reads that immutable commit. Each operation receipt identifies an already handled operation and survives a lost network response.
 - Publication prepares a tree based on the existing tree, then creates a commit whose sole parent is the revision read by the client. A non-forcing reference update publishes the commit. If another writer advanced the head, reconciliation reads the new head before attempting another publication. This relies on append-only branch history. A reset or force push can invalidate receipt history and the fast-forward concurrency guarantee. [GitHub tree API](https://docs.github.com/en/rest/git/trees#create-a-tree) · [GitHub commit API](https://docs.github.com/en/rest/git/commits#create-a-commit) · [GitHub reference update API](https://docs.github.com/en/rest/git/refs#update-a-reference)
-- Missing initialization, unsupported formats, receipt collisions and invalid graphs surface errors. The provisional snapshot and receipt envelope has a 1 MiB size limit. Retention, rate limiting, credential storage, safe target reconfiguration and browser authentication remain open.
+- Missing initialization, unsupported formats, receipt collisions and invalid graphs surface errors. The provisional snapshot and receipt envelope has a 1 MiB size limit. Retention, rate limits, target migration and live browser authentication remain open.
 
 ## Conflict review
 
@@ -41,4 +69,4 @@ tasktria sync conflicts
 tasktria sync resolve "$review_id" --keep local
 ```
 
-Use `--keep remote` to stage the other preview. Staging persists the choice for the next connected synchronization attempt. A changed remote revision generates a new review. The local snapshot and queue are updated after remote acknowledgment. Several conflicting operations can require separate reviews before the batch can publish. Current CLI tests seed reviews through the shared engine with a synthetic remote.
+Use `--keep remote` to stage the other preview. Staging persists the choice for the next connected synchronization attempt. A changed remote revision generates a new review. The local snapshot and queue are updated after remote acknowledgment. Several conflicting operations can require separate reviews before the batch can publish. The Web app shows the same durable reviews under **Review conflicts**, with the competing values shown side by side. It also accepts an offline choice and applies it when synchronization resumes. CLI and browser tests use a synthetic remote.

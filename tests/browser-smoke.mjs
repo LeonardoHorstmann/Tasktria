@@ -11,9 +11,10 @@ import { setTimeout, clearTimeout } from 'node:timers';
 const root = resolve(import.meta.dirname, '..');
 const engine = process.argv[2] ?? 'chrome';
 assert.ok(['chrome', 'webkit'].includes(engine), 'Choose chrome or webkit');
-const mounts = { 'local-web': 'packages/local-web/dist', core: 'packages/core/dist', zod: 'packages/core/node_modules/zod' };
+const mounts = { github: 'packages/github/dist', 'local-web': 'packages/local-web/dist', core: 'packages/core/dist', zod: 'packages/core/node_modules/zod' };
 const fixture = await interopFixture();
 const completion = Promise.withResolvers();
+let webOffline = false;
 const server = createServer(async (request, response) => {
   try {
     const path = request.url ?? '';
@@ -29,12 +30,40 @@ const server = createServer(async (request, response) => {
       response.end(JSON.stringify(fixture.snapshots));
       return;
     }
+    if (request.method === 'POST' && path === '/web-test-offline') {
+      webOffline = true;
+      response.writeHead(204).end();
+      return;
+    }
+    if (webOffline && path.startsWith('/web/')) {
+      response.writeHead(503).end();
+      return;
+    }
+    if (path === '/web-ui.js' || path === '/web-ui-provider.js') {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end(await readFile(join(root, 'tests', path)));
+      return;
+    }
+    if (path === '/web/' || path === '/web/index.html') {
+      const html = await readFile(join(root, 'apps/web/dist/index.html'), 'utf8');
+      response.setHeader('Content-Type', 'text/html');
+      response.end(html.replace('</head>', '<script src="/web-ui-provider.js"></script></head>'));
+      return;
+    }
+    if (/^\/web\/(?:[\w-]+\/)*[\w-]+\.(?:js|svg|css|png|webmanifest)$/.test(path)) {
+      const type = {
+        js: 'text/javascript', svg: 'image/svg+xml', css: 'text/css', png: 'image/png', webmanifest: 'application/manifest+json',
+      }[path.split('.').at(-1)];
+      response.setHeader('Content-Type', type);
+      response.end(await readFile(join(root, 'apps/web/dist', path.slice('/web/'.length))));
+      return;
+    }
     if (path === '/' || path === '/indexeddb-contract.js') {
       response.setHeader('Content-Type', path === '/' ? 'text/html' : 'text/javascript');
       response.end(await readFile(join(root, 'tests', path === '/' ? 'browser-smoke.html' : 'indexeddb-contract.js')));
       return;
     }
-    const match = /^\/(core|local-web|zod)\/([\w/-]+\.js)$/.exec(path);
+    const match = /^\/(core|local-web|github|zod)\/([\w/-]+\.js)$/.exec(path);
     if (!match) throw new Error('Unknown module');
     response.setHeader('Content-Type', 'text/javascript');
     response.end(await readFile(join(root, mounts[match[1]], match[2])));
@@ -64,7 +93,7 @@ try {
   const report = JSON.parse(await completion.promise);
   assert.ok(!report.error, report.error);
   await fixture.verify(report.interop);
-  assert.equal(report.passed.length, 10);
+  assert.equal(report.passed.length, 15);
   for (const name of report.passed) process.stdout.write('PASS ' + name + '\n');
   process.stdout.write(engine + ': ' + report.passed.length + ' browser checks passed\n');
 } finally {

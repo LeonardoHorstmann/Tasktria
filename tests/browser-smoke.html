@@ -2,7 +2,7 @@
 <meta charset="utf-8">
 <title>Tasktria browser compatibility tests</title>
 <script type="importmap">
-{ "imports": { "zod": "/zod/index.js", "@tasktria/core": "/core/index.js", "@tasktria/local-web": "/local-web/index.js" } }
+{ "imports": { "zod": "/zod/index.js", "@tasktria/core": "/core/index.js", "@tasktria/local-web": "/local-web/index.js", "@tasktria/github": "/github/index.js" } }
 </script>
 <body>Pending
 <script type="module">
@@ -17,6 +17,35 @@ try {
   const passed = ['shared-core ongoing query', ...await verifyIndexedDB()];
   const interop = await sqliteRoundTrip(await (await fetch('/sqlite-fixture.json')).json());
   passed.push('SQLite and IndexedDB reconcile independent edits to the same item');
+  const { GitHubTransport } = await import('@tasktria/github');
+  let token = 'synthetic-first';
+  const remoteRef = 'refs/heads/tasktria-data';
+  const head = 'a'.repeat(40);
+  const seen = [];
+  const transport = new GitHubTransport({
+    owner: 'example', repository: 'tasktria-data', repositoryId: 42, branch: 'tasktria-data',
+  }, async () => token, async (input, request) => {
+    const url = new URL(input);
+    if (url.origin !== 'https://api.github.com' || request.redirect !== 'error') throw new Error('Unsafe credential destination');
+    seen.push(new Headers(request.headers).get('Authorization'));
+    if (url.pathname.endsWith('/git/ref/heads/tasktria-data')) {
+      return Response.json({ ref: remoteRef, object: { type: 'commit', sha: head } });
+    }
+    if (url.pathname.endsWith('/tasktria-state.json') && url.searchParams.get('ref') === head) {
+      return Response.json({ format: 'tasktria-sync-v1', state, receipts: [] });
+    }
+    return Response.json({ id: 42, full_name: 'example/tasktria-data', private: true });
+  });
+  const first = await transport.pull();
+  token = 'synthetic-second';
+  await transport.pull();
+  if (first.state.items[0].id !== item.id || seen.length !== 6 ||
+      seen.some((header, index) => header !== 'Bearer synthetic-' + (index < 3 ? 'first' : 'second'))) {
+    throw new Error('Shared adapter failed to use the browser token provider');
+  }
+  passed.push('shared GitHub adapter uses a browser-supplied bearer token on demand');
+  const { verifyWebUi } = await import('/web-ui.js');
+  passed.push(...await verifyWebUi());
   result = { passed, interop };
 } catch (error) {
   result = { error: error.message };

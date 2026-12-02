@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Tasktria</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="icon" href="./branding/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "@tasktria/core": "./modules/core/index.js",
+      "@tasktria/github": "./modules/github/index.js",
+      "@tasktria/local-web": "./modules/local-web/index.js",
+      "zod": "./modules/zod/index.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <picture>
+        <source srcset="./branding/logo-dark.svg" media="(prefers-color-scheme: dark)">
+        <img class="brand" src="./branding/logo-light.svg" alt="Tasktria" width="172" height="56">
+      </picture>
+      <nav id="views" aria-label="Task views">
+        <button type="button" data-view="all" aria-current="page">All work</button>
+        <button type="button" data-view="ongoing">Ongoing</button>
+        <button type="button" data-view="soon">Finishing soon</button>
+        <button type="button" data-view="late">Late</button>
+      </nav>
+      <div class="sidebar-footer">
+        <button type="button" class="secondary" id="connection">GitHub settings</button>
+        <p id="sync-status" role="status">Opening workspace…</p>
+        <button type="button" class="secondary" id="review-conflicts" hidden>Review conflicts</button>
+      </div>
+    </aside>
+    <main>
+      <header class="overview">
+        <div><p class="aux" id="profile">Local workspace</p><h1 id="heading">All work</h1></div>
+        <button type="button" id="create" class="primary" disabled>New item</button>
+      </header>
+      <div class="filters">
+        <label for="category">Category</label>
+        <select id="category"><option value="">All categories</option></select>
+        <label for="days" id="days-label" hidden>Deadline</label>
+        <select id="days" hidden>
+          <option value="">All deadlines</option>
+          <option value="3">Next 3 days</option>
+          <option value="7">Next 7 days</option>
+        </select>
+      </div>
+      <p id="workspace-error" class="error" role="alert"></p>
+      <div class="worklist">
+        <div class="list-heading" aria-hidden="true"><span>Work item</span><span>Execution</span><span>Deadline</span></div>
+        <ul id="items" aria-label="Work items"></ul>
+        <p id="empty">Loading work items…</p>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="item-form">
+      <header class="modal-heading"><h2 id="editor-title">New item</h2><button type="button" class="secondary" data-close>Close</button></header>
+      <label>Title<input name="title" required autofocus></label>
+      <div class="columns">
+        <label>Type<select name="kind"><option value="task">Task</option><option value="project">Project</option></select></label>
+        <label>Category<select name="categoryId"></select></label>
+        <label>Execution<select name="execution"></select></label>
+        <label>Overall<select name="overall"></select></label>
+        <label>Deadline<input type="date" name="deadline"></label>
+        <label>Importance<select name="importance"></select></label>
+        <label>Estimated hours<input type="number" min="0" step="any" name="estimatedHours"></label>
+        <label>Parent project<select name="parentId"></select></label>
+      </div>
+      <label>Description<textarea name="description" rows="3"></textarea></label>
+      <p id="editor-error" class="error" role="alert"></p>
+      <footer><button class="primary" type="submit">Save item</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="sync-form" autocomplete="off">
+      <header class="modal-heading"><h2 id="settings-title">GitHub settings</h2><button type="button" class="secondary" data-close>Close</button></header>
+      <p id="connection-help">Each repository and branch has its own workspace. Use an initialized private data repository.</p>
+      <label>Repository<input name="repository" placeholder="Owner/repository" spellcheck="false" required></label>
+      <label>Branch<input name="branch" value="tasktria-data" required spellcheck="false"></label>
+      <label>GitHub token<input name="token" type="password" autocomplete="off" required aria-describedby="token-help"></label>
+      <p class="aux" id="token-help">The token stays in memory until you leave this page or disconnect.</p>
+      <p id="settings-error" class="error" role="alert"></p>
+      <footer><button type="button" id="local" class="secondary">Open local workspace</button><button type="button" id="disconnect" class="secondary" hidden>Disconnect</button><button class="primary" type="submit">Connect</button></footer>
+    </form>
+  </dialog>
+  <dialog id="conflicts" aria-labelledby="conflicts-title">
+    <header class="modal-heading"><h2 id="conflicts-title">Sync conflicts</h2><button type="button" class="secondary" data-close>Close</button></header>
+    <p id="conflict-error" class="error" role="alert"></p>
+    <div id="conflict-list"></div>
+  </dialog>
+  <script type="module" src="./app/main.js"></script>
+</body>
+</html>

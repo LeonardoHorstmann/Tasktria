@@ -5,6 +5,7 @@
     { "path": "./packages/local-node" },
     { "path": "./packages/local-web" },
     { "path": "./packages/github" },
-    { "path": "./apps/cli" }
+    { "path": "./apps/cli" },
+    { "path": "./apps/web" }
   ]
 }

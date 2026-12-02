@@ -50,6 +50,7 @@ export class SqliteStore implements LocalStore, SyncStore {
         PRAGMA busy_timeout = 5000;
         PRAGMA synchronous = FULL;
         CREATE TABLE IF NOT EXISTS conflict_reviews (operation_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sync_target (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_guard (id INTEGER PRIMARY KEY CHECK (id = 1), generation TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outbox (sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
@@ -72,6 +73,31 @@ export class SqliteStore implements LocalStore, SyncStore {
     }
   }
 
+  syncTarget(): string | undefined {
+    const row = this.db.prepare('SELECT payload FROM sync_target WHERE id = 1').get();
+    return row ? String(row.payload) : undefined;
+  }
+
+  /** Adopt an initial remote snapshot only if the local database is still unbound and empty. */
+  bindSyncTarget(target: string, state: State): void {
+    this.transaction(() => {
+      if (this.syncTarget() !== undefined) throw new Error('This data directory already has a sync target');
+      const local = this.snapshot();
+      if (local.items.length || local.categories.length || local.fields.length || local.comments.length ||
+          this.db.prepare('SELECT 1 FROM outbox LIMIT 1').get() ||
+          this.db.prepare('SELECT 1 FROM conflict_reviews LIMIT 1').get()) {
+        throw new Error('Connect using a fresh data directory. Existing work is stored in this directory.');
+      }
+      this.db.prepare('INSERT INTO sync_target (id, payload) VALUES (1, ?)').run(target);
+      this.saveSnapshot(state);
+      this.advanceGeneration();
+    });
+  }
+
+  private saveSnapshot(state: State) {
+    this.db.prepare('INSERT OR REPLACE INTO snapshot (id, payload) VALUES (1, ?)').run(JSON.stringify(validateState(state)));
+  }
+
   private snapshot() {
     const row = this.db.prepare('SELECT payload FROM snapshot WHERE id = 1').get();
     return row ? validateState(JSON.parse(String(row.payload))) : emptyState();
@@ -86,7 +112,7 @@ export class SqliteStore implements LocalStore, SyncStore {
       const state = this.snapshot();
       const change = propose(structuredClone(state));
       const { next, operation } = prepareCommit(state, change, randomUUID(), new Date().toISOString());
-      this.db.prepare('INSERT OR REPLACE INTO snapshot (id, payload) VALUES (1, ?)').run(JSON.stringify(next));
+      this.saveSnapshot(next);
       this.db.prepare('INSERT INTO outbox (id, payload) VALUES (?, ?)').run(operation.id, JSON.stringify(operation));
       this.advanceGeneration();
       return operation;
@@ -137,7 +163,7 @@ export class SqliteStore implements LocalStore, SyncStore {
   async accept(generation: string, state: State): Promise<boolean> {
     return this.transaction(() => {
       if (this.generation() !== generation) return false;
-      this.db.prepare('INSERT OR REPLACE INTO snapshot (id, payload) VALUES (1, ?)').run(JSON.stringify(validateState(state)));
+      this.saveSnapshot(state);
       this.db.exec('DELETE FROM outbox; DELETE FROM conflict_reviews');
       this.advanceGeneration();
       return true;

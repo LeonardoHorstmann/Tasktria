@@ -7,6 +7,7 @@
   "bin": { "tasktria": "./dist/main.js" },
   "dependencies": {
     "@tasktria/core": "workspace:*",
+    "@tasktria/github": "workspace:*",
     "@tasktria/local-node": "workspace:*",
     "commander": "14.0.3"
   }

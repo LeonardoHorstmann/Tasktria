@@ -29,12 +29,27 @@ importers:
       '@tasktria/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@tasktria/github':
+        specifier: workspace:*
+        version: link:../../packages/github
       '@tasktria/local-node':
         specifier: workspace:*
         version: link:../../packages/local-node
       commander:
         specifier: 14.0.3
         version: 14.0.3
+
+  apps/web:
+    dependencies:
+      '@tasktria/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@tasktria/github':
+        specifier: workspace:*
+        version: link:../../packages/github
+      '@tasktria/local-web':
+        specifier: workspace:*
+        version: link:../../packages/local-web
 
   packages/core:
     dependencies:

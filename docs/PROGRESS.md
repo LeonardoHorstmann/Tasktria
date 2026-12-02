@@ -6,11 +6,11 @@ This tracker follows the stages named in the supplied README. The checkout initi
 | --- | --- | --- | --- | --- | --- | --- |
 | Shared core, data model and query engine | Ongoing | Strict pnpm workspace, unified work items, hierarchy, categories, independent statuses and comments, reusable typed fields, filters and built-in views | Acceptance review | Compare schema, date boundaries and query behavior with the original data-model specification | 28 domain and query tests passed, 0 failed. Chrome core smoke passed | Date-only deadlines and field types are provisional. Saved views, user-defined sorting and grouping remain open |
 | Local persistence and Linux CLI | Ongoing | Canonical executable, create/edit/show, filters, SQLite snapshot and transactional outbox, source-tree path checks | Formal acceptance review | Reconcile the verified CLI workflow with the original stage criteria | 8 storage and CLI tests passed, 0 failed, including rollback and concurrent writers | Node 24 with SQLite required. Tested on one Linux host |
-| Automatic synchronization and conflict handling | Ongoing | Transport port, preimages, revision comparison, operation receipts, local generation check, synthetic two-device reconciliation, automatic scheduling and retry, field-level merge, durable conflict review, simulated GitHub adapter | Live client integration pending | Validate against a dedicated private sandbox repository and add device-local configuration and activation | 19 shared sync cases, 1 local Git case and 6 simulated provider cases passed. CLI and browser restart checks passed | Terminal remains local-only. Provisional protocol assumes append-only branch history |
+| Automatic synchronization and conflict handling | Ongoing | Transport port, preimages, revision comparison, operation receipts, local generation check, synthetic two-device reconciliation, automatic scheduling and retry, field-level merge, durable conflict review, GitHub adapter and opt-in CLI sync | Live CLI connection confirmed | Verify a synthetic write and pull from a second local directory | 19 shared sync cases, 1 local Git case, 7 simulated provider cases and 4 connected CLI cases passed | Initial live pull verified. Live publication and second-client pull remain unverified. Provisional protocol assumes append-only branch history |
 | Recurrence, alerts and notification center | Pending | No implementation | None | Verify recurrence rules, time zones and reminder acceptance criteria, then implement recurrence in the shared core | 0 executed, 0 passed, 0 failed | Alert and backup specification absent |
 | Linux interactive TUI | Pending | Plain-text CLI provides the underlying workflows | None | Confirm keyboard workflows and terminal fallback criteria, then build the first interactive view | 0 TUI tests executed, 0 passed, 0 failed | Supported terminal matrix unverified |
-| Responsive Web PWA | Ongoing | IndexedDB adapter implements both shared storage ports, supplied SVGs available | None | Build the first browser work-item workflow on the verified adapter | 10 storage and core checks passed in each of Chrome and WebKitGTK, 0 failed. PWA UI tests pending | Installation, offline caching and permissions remain open |
-| Android APK and native integration | Pending | Platform-independent core and SVG masters available | None | Test an Android storage round trip and shared-core query in a WebView | 0 Android tests executed, 0 passed, 0 failed | Device runtime, signing, packaging and application ID unverified |
+| Responsive Web PWA | Ongoing | Branded UI, editor and views, GitHub settings, durable conflict review, offline app shell and manifest | Live and device verification pending | Verify authenticated Web sync and installation on a device. Add remaining editing workflows | 15 browser checks passed in each engine. Chrome reported zero installability errors | Local build. Release deployment, device installation and permissions remain open |
+| Android APK and native integration | Pending | Platform-independent core and SVG masters available | None | Test an Android storage round trip and shared-core query in a WebView | 0 Android tests executed, 0 passed, 0 failed | Java is available. Android SDK, Gradle and ADB were absent from the checked tool paths. Device runtime, signing, packaging and application ID remain open |
 | Optional backup, cross-platform testing and release automation | Pending | GPL-3.0-only license and package metadata, reproducible workspace lockfile | None | Verify backup format and restore invariants, then test import/export on synthetic data | 0 backup or release tests executed, 0 passed, 0 failed | Backup specification absent. Release targets and credential flows remain open |
 
 ## Validation history
@@ -55,11 +55,11 @@ The current implementation uses a provisional sync protocol. The original protoc
 | Check | Outcome |
 | --- | --- |
 | Frozen offline install, forced five-package build, typecheck and lint | Passed |
-| Full Node regression suite | 63 executed, 63 passed, 0 failed, 0 skipped. Includes 19 shared sync cases, seven Git and provider cases and the CLI conflict restart check |
-| Chrome 144 browser suite | 10 executed, 10 passed, 0 failed |
-| WebKitGTK 2.48.5 browser suite | 10 executed, 10 passed, 0 failed |
+| Full Node regression suite | 68 executed, 68 passed, 0 failed, 0 skipped. Includes four connected CLI subprocess cases and private repository ID discovery |
+| Chrome 144 browser suite | 15 executed, 15 passed, 0 failed |
+| WebKitGTK 2.48.5 browser suite | 15 executed, 15 passed, 0 failed |
 
-Work-item reconciliation now merges independent fields and preserves competing changes for review. Tests cover optional field removal, explicit null, a zero estimate, identical concurrent edits and changes that would create a hierarchy cycle. The sync stage stays **Ongoing**. Conflict inspection and resolution are verified against a synthetic remote. Live integration still needs client activation, authenticated access and a dedicated private test repository.
+Work-item reconciliation now merges independent fields and preserves competing changes for review. Tests cover optional field removal, explicit null, a zero estimate, identical concurrent edits and changes that would create a hierarchy cycle. The sync stage stays **Ongoing**. Conflict inspection and resolution are verified against a synthetic remote. The initial branch commit is verified over SSH and the CLI saved a verified live connection. Live publication and an authenticated Web round trip remain open.
 
 ## Conflict review increment
 
@@ -68,3 +68,25 @@ Work-item reconciliation now merges independent fields and preserves competing c
 ## GitHub transport increment
 
 **Ongoing.** The local bare Git test confirmed stale-writer rejection and preserved earlier history after resolution. Six simulated GitHub tests cover immutable reads, private repository identity, malformed or missing initialization, fast-forward pushes, races and lost acknowledgments. An initial lint run flagged undeclared test globals and passed after those references were corrected. Live provider behavior, device-local credentials and automatic CLI activation remain to be verified. Repository preparation uses the empty seed in [the synchronization prototype](SYNC_PROTOCOL.md).
+
+## Connected CLI and shared authentication increment
+
+**Done** against simulated provider acceptance. A fresh local database adopts the configured private repository snapshot and pins its identity. Ordinary commands synchronize automatically when connected. Offline edits remain queued, and the watcher publishes pending work and shuts down cleanly. The first full run exposed multiline JSON in the watcher, which was corrected to one event per line. The rerun passed all 67 Node cases.
+
+The shared token provider contract passed in Chrome and WebKitGTK with simulated credentials. The public GitHub CORS preflight returned HTTP 204 and allowed Authorization, Content-Type and X-GitHub-Api-Version for PATCH. The supplied private repository responded to read-only SSH and advertised no branch heads. Live synchronization stays **Ongoing** while the seed branch and device-local token are prepared. Android credential entry remains pending. The Web increment below adds a session-only token form.
+
+Repository setup now looks up the numeric ID with the configured token and pins it after checking the private repository identity. The CLI no longer requires a separate GitHub CLI metadata command. An explicit repository ID remains supported. The Node and Chrome acceptance runs passed.
+
+## Live repository setup
+
+The supplied private repository was empty. With user authorization, its `tasktria-data` branch was initialized over the existing SSH connection with one validated empty snapshot. A separate SSH query matched local seed commit `a251145` to both the default HEAD and the task-data branch. No credentials or task records are in the seed. A read-only SQLite check after the user ran the connection command confirmed that the CLI saved the GitHub binding on the `tasktria-data` branch. The connection path validates the remote snapshot before saving that binding. The local check found zero pending edits and zero conflicts. Live publication and a second-client pull remain pending.
+
+## Web workspace increment
+
+**Done** for the local browser increment. The static build uses the shared TypeScript workspace and supplied SVG masters. Users can create and edit tasks and projects, apply built-in views, and configure a repository and branch with a session-only token. Separate IndexedDB workspaces survive reloads. Chrome and WebKitGTK each passed 13 checks, including synthetic publication and a credential-free reload. All 68 Node tests passed. The localhost server returned the HTML, a bundled module and the supplied brand asset. The broader PWA stage stays **Ongoing**. Live GitHub browser sync, conflict review UI, custom fields, comments, PWA installation and Android integration remain open.
+
+## Web offline launch and conflict review
+
+**Done** against browser acceptance. Both engines forced the app server to return HTTP 503, reopened Tasktria from the static cache and recovered its IndexedDB workspace. Conflict tests surfaced both versions, retained the queued edit before review and applied the selected outcome through the shared engine. The cache contained only same-origin application assets and no Authorization headers. The build generated the 192px and 512px PNGs and a maskable launcher icon from the supplied SVG.
+
+The first Chrome installability probe evaluated before the page was ready. Waiting until the service worker took control yielded an empty error list on the production localhost server. This verifies Chrome's reported criteria. An interactive installation and device launch remain unverified. Final checks passed 68 Node tests, 15 checks in each browser, TypeScript and lint.

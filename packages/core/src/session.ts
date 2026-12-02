@@ -19,6 +19,7 @@ export class SyncSession {
     private readonly transport: SyncTransport,
     private readonly schedule: Schedule,
     private readonly report: (result: SyncResult | { kind: 'offline'; error: unknown }) => void,
+    private readonly options: { pollConflicts?: boolean } = {},
   ) {
     this.scheduleAttempt(0);
   }
@@ -78,8 +79,7 @@ export class SyncSession {
     } else {
       this.retryDelay = 1000;
       if (editedDuringAttempt) this.scheduleAttempt(0);
-      else if (result.kind === 'current') this.scheduleAttempt(60000);
-      // A conflict stays visible until the next local change or explicit wake.
+      else if (result.kind === 'current' || this.options.pollConflicts) this.scheduleAttempt(60000);
     }
   }
 }

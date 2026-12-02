@@ -12,12 +12,17 @@ const envelope = z.strictObject({ format: z.literal('tasktria-sync-v1'), state: 
 const file = 'tasktria-state.json';
 const maxBytes = 1024 * 1024;
 
-export interface GitHubTarget {
-  owner: string;
-  repository: string;
-  repositoryId: number;
-  branch: string;
-}
+const gitHubAddressSchema = z.strictObject({
+  owner: z.string().regex(/^[a-z\d][a-z\d-]{0,38}$/i),
+  repository: z.string().regex(/^[\w.-]{1,100}$/).refine(name => !['.', '..'].includes(name)),
+  branch: z.string().regex(/^[\w-]+(?:[./][\w-]+)*$/)
+    .refine(name => !name.split('/').some(part => part.endsWith('.lock'))),
+});
+const repositoryId = z.number().int().positive();
+export const gitHubTargetSchema = gitHubAddressSchema.extend({ repositoryId });
+export type GitHubTarget = z.infer<typeof gitHubTargetSchema>;
+/** A device supplies credentials on demand. The adapter owns bearer authentication. */
+export type GitHubTokenProvider = () => string | Promise<string>;
 
 class GitHubStatusError extends Error {
   constructor(readonly status: number, method: string, path: string, readonly retryAfter: string | null) {
@@ -25,39 +30,11 @@ class GitHubStatusError extends Error {
   }
 }
 
-/**
- * Provisional transport for a dedicated, initialized, append-only branch in a private
- * GitHub repository. A client supplies a device-local token provider.
- */
-export class GitHubTransport implements SyncTransport {
-  private readonly name: string;
-  private readonly repositoryId: number;
-  private readonly ref: string;
-  private readonly refPath: string;
-
-  constructor(
-    target: GitHubTarget,
-    private readonly token: () => string | Promise<string>,
-    private readonly fetchRequest: typeof fetch = globalThis.fetch.bind(globalThis),
-  ) {
-    const account = /^[a-z\d][a-z\d-]{0,38}$/i;
-    const repo = /^[\w.-]{1,100}$/;
-    const branch = /^[\w-]+(?:[./][\w-]+)*$/;
-    if (!account.test(target.owner) || !repo.test(target.repository) || ['.', '..'].includes(target.repository) ||
-        !Number.isSafeInteger(target.repositoryId) || target.repositoryId <= 0 ||
-        !branch.test(target.branch) || target.branch.split('/').some(part => part.endsWith('.lock'))) {
-      throw new Error('Invalid GitHub data repository or branch');
-    }
-    this.name = target.owner + '/' + target.repository;
-    this.repositoryId = target.repositoryId;
-    this.ref = 'refs/heads/' + target.branch;
-    this.refPath = 'heads/' + target.branch;
-  }
-
-  private async request(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, raw = false) {
-    const token = await this.token();
+function repositoryRequest(name: string, tokenProvider: GitHubTokenProvider, fetchRequest: typeof fetch) {
+  return async (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown, raw = false) => {
+    const token = await tokenProvider();
     if (!token || /\s/.test(token)) throw new Error('A GitHub repository token is required');
-    const response = await this.fetchRequest('https://api.github.com/repos/' + this.name + path, {
+    const response = await fetchRequest('https://api.github.com/repos/' + name + path, {
       method,
       redirect: 'error',
       cache: 'no-store',
@@ -75,12 +52,55 @@ export class GitHubTransport implements SyncTransport {
       throw new GitHubStatusError(response.status, method, path, response.headers.get('Retry-After'));
     }
     return response;
+  };
+}
+
+async function readPrivateRepositoryId(name: string, request: ReturnType<typeof repositoryRequest>) {
+  const value = repository.safeParse(await (await request('GET', '')).json());
+  if (!value.success || value.data.full_name.toLowerCase() !== name.toLowerCase()) {
+    throw new Error('GitHub data repository must be private and match the configured identity');
+  }
+  return value.data.id;
+}
+
+/** Resolve and verify the numeric repository identity before a client pins it. */
+export async function discoverGitHubTarget(
+  address: Omit<GitHubTarget, 'repositoryId'>,
+  tokenProvider: GitHubTokenProvider,
+  fetchRequest: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<GitHubTarget> {
+  const target = gitHubAddressSchema.parse(address);
+  const name = target.owner + '/' + target.repository;
+  const id = await readPrivateRepositoryId(name, repositoryRequest(name, tokenProvider, fetchRequest));
+  return { ...target, repositoryId: id };
+}
+
+/**
+ * Provisional transport for a dedicated, initialized, append-only branch in a private
+ * GitHub repository. A client supplies a device-local token provider.
+ */
+export class GitHubTransport implements SyncTransport {
+  private readonly name: string;
+  private readonly repositoryId: number;
+  private readonly ref: string;
+  private readonly refPath: string;
+  private readonly request: ReturnType<typeof repositoryRequest>;
+
+  constructor(
+    target: GitHubTarget,
+    tokenProvider: GitHubTokenProvider,
+    fetchRequest: typeof fetch = globalThis.fetch.bind(globalThis),
+  ) {
+    if (!gitHubTargetSchema.safeParse(target).success) throw new Error('Invalid GitHub data repository or branch');
+    this.name = target.owner + '/' + target.repository;
+    this.request = repositoryRequest(this.name, tokenProvider, fetchRequest);
+    this.repositoryId = target.repositoryId;
+    this.ref = 'refs/heads/' + target.branch;
+    this.refPath = 'heads/' + target.branch;
   }
 
   private async checkRepository() {
-    const value = repository.safeParse(await (await this.request('GET', '')).json());
-    if (!value.success || value.data.id !== this.repositoryId ||
-        value.data.full_name.toLowerCase() !== this.name.toLowerCase()) {
+    if (await readPrivateRepositoryId(this.name, this.request) !== this.repositoryId) {
       throw new Error('GitHub data repository must be private and match the configured identity');
     }
   }

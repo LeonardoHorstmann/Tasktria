@@ -26,7 +26,7 @@ Inspired by the flexibility of tools such as Notion and ClickUp, Tasktria brings
 
 The goal is simple: create a task on your phone, edit it in your terminal, and manage it in your browser — using your own data repository, without requiring a dedicated server or mandatory paid infrastructure.
 
-> **Development status:** The shared core and local Linux CLI are available from source. The CLI stores work offline and queues every edit for synchronization. The Web, Android and GitHub clients are planned. [Implementation tracker](docs/PROGRESS.md)
+> **Development status:** The shared core and local Linux CLI are available from source. The CLI stores work offline and queues every edit for synchronization. The CLI GitHub connection has passed simulated end-to-end tests. A local Web build supports task editing and GitHub token entry. The Web workspace supports offline launch and conflict review. Live Web synchronization and the Android app remain in development. [Implementation tracker](docs/PROGRESS.md)
 
 ## Features
 
@@ -82,7 +82,7 @@ tasktria show "$item_id"
 
 Create a project with `add --kind project` and attach a child with `--parent <project-id>`. Clear a deadline, estimate, parent or category with `-` as its edit value. Inspect `field list` for the UUID used in a `custom.<uuid>` filter.
 
-Local storage defaults to `$XDG_DATA_HOME/tasktria` or `~/.local/share/tasktria`. Use `--data-dir` or `TASKTRIA_DATA_DIR` to select another private directory outside the source checkout. The CLI works offline. Sync status reports queued operations while remote integration is under development. The private data repository setup and the CLI conflict commands are documented in the [synchronization prototype](docs/SYNC_PROTOCOL.md).
+Local storage defaults to `$XDG_DATA_HOME/tasktria` or `~/.local/share/tasktria`. Use `--data-dir` or `TASKTRIA_DATA_DIR` to select another private directory outside the source checkout. The CLI works offline. An optional GitHub connection uses a device-local token and a dedicated data branch. Setup, conflict commands and live test requirements are described in the [synchronization guide](docs/SYNC_PROTOCOL.md).
 
 ```sh
 pnpm typecheck
@@ -93,6 +93,15 @@ pnpm test:browser webkit  # WebKitGTK 4.1, GTK 3, Python GObject bindings and a 
 ```
 
 The tests create synthetic data in memory or in temporary directories. The Node suite uses Git for the local synchronization test. The browser suite starts a loopback server and an isolated browser profile. Both engines run the same checks, including an edit from each platform to the same work item. Set `PYTHON_BIN` to the interpreter with the GObject bindings for the offscreen WebKitGTK test.
+
+## Run the Web workspace
+
+From the checkout, run `pnpm web` and open [Tasktria on localhost](http://127.0.0.1:4173/). If the local build already exists, `node apps/web/serve.mjs` starts it directly.
+
+Create or edit work in the local workspace. To connect, open **GitHub settings**, enter the private repository in `OWNER/REPOSITORY` form, enter the `tasktria-data` branch and paste your token into the password field. The GitHub workspace is separate from the standalone local workspace. The app remembers the selected workspace and its data on this browser. Reenter the token after a reload to resume network synchronization. [Synchronization setup](docs/SYNC_PROTOCOL.md)
+
+Open the app once while the server is available to cache its files. In browsers that offer installation, use the browser menu to install Tasktria. Later, the same address can reopen the cached app and its browser workspace even while the server is unavailable. Use **Review conflicts** to compare competing values and choose the result to sync.
+
 
 ### Browser storage
 

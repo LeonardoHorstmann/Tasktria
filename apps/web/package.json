@@ -1,0 +1,11 @@
+{
+  "name": "@tasktria/web",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "@tasktria/core": "workspace:*",
+    "@tasktria/github": "workspace:*",
+    "@tasktria/local-web": "workspace:*"
+  }
+}

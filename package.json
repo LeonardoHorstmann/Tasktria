@@ -11,7 +11,9 @@
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint packages apps tests",
     "test": "pnpm run build && node --test tests/*.test.mjs",
-    "test:browser": "pnpm run build && node tests/browser-smoke.mjs",
+    "test:browser": "pnpm run build:web && node tests/browser-smoke.mjs",
+    "build:web": "pnpm run build && node apps/web/build.mjs",
+    "web": "pnpm run build:web && node apps/web/serve.mjs",
     "cli": "node apps/cli/dist/main.js"
   },
   "devDependencies": {

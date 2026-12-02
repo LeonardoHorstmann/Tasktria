@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { URL } from 'node:url';
-import { GitHubTransport } from '../packages/github/dist/index.js';
+import { discoverGitHubTarget, GitHubTransport } from '../packages/github/dist/index.js';
 import { emptyState, synchronizeOnce } from '../packages/core/dist/index.js';
 import { SqliteStore } from '../packages/local-node/dist/index.js';
 import { id, item } from './fixtures.mjs';
@@ -142,4 +142,22 @@ test('GitHub rejects path injection, invalid commit IDs, and duplicate receipts'
   assert.deepEqual(history, []);
   await assert.rejects(transport.push(base, emptyState(), [id(2)]), /Duplicate receipt/);
   assert.ok(history.every(request => request.method === 'GET'));
+});
+
+test('repository discovery pins only private metadata matching the requested name', async () => {
+  const address = { owner: target.owner, repository: target.repository, branch: target.branch };
+  const seen = [];
+  const lookup = (fullName, isPrivate) => async (url, request) => {
+    seen.push({ url, method: request.method });
+    assert.equal(request.headers.Authorization, 'Bearer synthetic-token');
+    return Response.json({ id: target.repositoryId, full_name: fullName, private: isPrivate });
+  };
+  const token = () => 'synthetic-token';
+  assert.deepEqual(await discoverGitHubTarget(address, token, lookup('Example/Tasktria-Data', true)), target);
+  await assert.rejects(discoverGitHubTarget(address, token, lookup('example/other', true)), /configured identity/);
+  await assert.rejects(discoverGitHubTarget(address, token, lookup('example/tasktria-data', false)), /private/);
+  await assert.rejects(discoverGitHubTarget({ ...address, owner: '..' }, token, lookup('example/tasktria-data', true)));
+  assert.deepEqual(seen, Array.from({ length: 3 }, () => ({
+    url: 'https://api.github.com/repos/example/tasktria-data', method: 'GET',
+  })));
 });
