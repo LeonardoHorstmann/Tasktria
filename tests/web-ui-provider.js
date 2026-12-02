@@ -8,6 +8,8 @@ let revision = 'a'.repeat(40);
 let state = { version: 1, items: [remoteItem], categories: [], comments: [], fields: [] };
 let receipts = [];
 let draft;
+let newRevision;
+let commitCount = 0;
 let apiCalls = 0;
 const ref = 'refs/heads/tasktria-data';
 globalThis.tasktriaTestProvider = () => ({ apiCalls, state, receipts });
@@ -38,11 +40,12 @@ globalThis.fetch = async (input, request) => {
     return globalThis.Response.json({ sha: 'b'.repeat(40) }, { status: 201 });
   }
   if (request.method === 'POST' && path === '/git/commits') {
-    return globalThis.Response.json({ sha: revision === 'd'.repeat(40) ? 'e'.repeat(40) : 'c'.repeat(40) }, { status: 201 });
+    newRevision = String(++commitCount).padStart(40, '0');
+    return globalThis.Response.json({ sha: newRevision }, { status: 201 });
   }
   if (request.method === 'PATCH' && path === '/git/refs/heads/tasktria-data') {
     const body = JSON.parse(request.body);
-    if (body.force !== false || body.sha !== (revision === 'd'.repeat(40) ? 'e'.repeat(40) : 'c'.repeat(40))) throw new Error('Unexpected ref update');
+    if (body.force !== false || body.sha !== newRevision) throw new Error('Unexpected ref update');
     revision = body.sha;
     state = draft.state;
     receipts = draft.receipts;

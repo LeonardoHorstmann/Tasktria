@@ -24,10 +24,16 @@ const days = element<HTMLSelectElement>('#days');
 const items = element('#items');
 const empty = element('#empty');
 const create = element<HTMLButtonElement>('#create');
+const createCategory = element<HTMLButtonElement>('#create-category');
+const categoryEditor = element<HTMLDialogElement>('#category-editor');
+const categoryForm = element<HTMLFormElement>('#category-form');
+const categoryError = element('#category-error');
 const settingsButton = element<HTMLButtonElement>('#connection');
 const workspaceError = element('#workspace-error');
 const editor = element<HTMLDialogElement>('#editor');
 const itemForm = element<HTMLFormElement>('#item-form');
+const saveItem = element<HTMLButtonElement>('#save-item');
+const promoteItem = element<HTMLButtonElement>('#promote-item');
 const editorError = element('#editor-error');
 const settings = element<HTMLDialogElement>('#settings');
 const syncForm = element<HTMLFormElement>('#sync-form');
@@ -171,6 +177,7 @@ function showWorkspace() {
 function openEditor(item?: WorkItem) {
   if (!state || busy) return;
   base = item;
+  promoteItem.hidden = item?.kind !== 'task';
   element('#editor-title').textContent = item ? 'Edit item' : 'New item';
   editorError.textContent = '';
   itemForm.reset();
@@ -197,8 +204,8 @@ create.addEventListener('click', () => openEditor());
 itemForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (busy || !store) return;
-  const button = itemForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
-  button.disabled = true;
+  saveItem.disabled = true;
+  promoteItem.disabled = true;
   busy = true;
   editorError.textContent = '';
   try {
@@ -209,6 +216,7 @@ itemForm.addEventListener('submit', async event => {
     const draft = itemSchema.parse({
       ...(previous ?? createWorkItem(crypto.randomUUID(), String(values.get('title')))),
       ...Object.fromEntries(values),
+      ...(event.submitter === promoteItem && { kind: 'project' }),
       estimatedHours: hours ? Number(hours) : undefined,
       deadline: values.get('deadline') || undefined,
       categoryId: values.get('categoryId') || undefined,
@@ -235,6 +243,40 @@ itemForm.addEventListener('submit', async event => {
     (editor.open ? editorError : workspaceError).textContent = message(error);
   } finally {
     busy = false;
+    saveItem.disabled = false;
+    promoteItem.disabled = false;
+  }
+});
+
+createCategory.addEventListener('click', () => {
+  if (!store || busy) return;
+  categoryForm.reset();
+  categoryError.textContent = '';
+  categoryEditor.showModal();
+});
+
+categoryForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!store || busy) return;
+  const name = formControl<HTMLInputElement>(categoryForm, 'name').value.trim();
+  if (!name) {
+    categoryError.textContent = 'Enter a category name.';
+    return;
+  }
+
+  const button = categoryForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  busy = true;
+  button.disabled = true;
+  categoryError.textContent = '';
+  try {
+    await store.commit(() => ({ entity: 'category', value: { id: crypto.randomUUID(), name } }));
+    session?.wake();
+    categoryEditor.close();
+    await refresh();
+  } catch (error) {
+    (categoryEditor.open ? categoryError : workspaceError).textContent = message(error);
+  } finally {
+    busy = false;
     button.disabled = false;
   }
 });
@@ -256,7 +298,7 @@ for (const button of viewButtons) {
 category.addEventListener('change', render);
 days.addEventListener('change', render);
 
-for (const dialog of [settings, editor, conflicts]) {
+for (const dialog of [settings, editor, categoryEditor, conflicts]) {
   dialog.querySelector('[data-close]')?.addEventListener('click', () => { if (!busy) dialog.close(); });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 }
@@ -392,10 +434,29 @@ for (const [id, change] of [
 window.addEventListener('online', () => session?.wake());
 window.addEventListener('focus', () => { if (!busy) void refresh().catch(error => { workspaceError.textContent = message(error); }); });
 
+if (!isAndroid && 'serviceWorker' in navigator) {
+  const worker = navigator.serviceWorker;
+  const update = element<HTMLButtonElement>('#update-app');
+  let controller = worker.controller;
+  worker.addEventListener('controllerchange', () => {
+    const next = worker.controller;
+    if (controller && next && next !== controller) update.hidden = false;
+    controller = next;
+  });
+  update.addEventListener('click', () => {
+    if (!busy && ![editor, categoryEditor, conflicts, settings].some(dialog => dialog.open)) window.location.reload();
+  });
+
+  void worker.register(new URL('../sw.js', import.meta.url), { updateViaCache: 'none' }).then(registration => {
+    window.addEventListener('focus', () => { void registration.update().catch(() => undefined); });
+  }).catch(() => { /* IndexedDB remains available when the browser cannot cache the app. */ });
+}
+
 try {
   const remembered = localStorage.getItem(connectionChoice);
   await switchWorkspace(remembered ? gitHubTargetSchema.parse(JSON.parse(remembered)) : undefined);
   create.disabled = false;
+  createCategory.disabled = false;
   const active = store;
   const savedTarget = target;
   if (active && savedTarget && canRememberToken) {
@@ -409,9 +470,4 @@ try {
 } catch (error) {
   status.textContent = 'Workspace unavailable';
   workspaceError.textContent = message(error);
-}
-
-if (!isAndroid && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker.register(new URL('../sw.js', import.meta.url), { updateViaCache: 'none' })
-    .catch(() => { /* IndexedDB remains available when the browser cannot cache the app. */ });
 }

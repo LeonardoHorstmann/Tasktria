@@ -15,6 +15,8 @@ cd apps/android/android
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Copy it to a test phone and open it there to install the preview. To build the app's instrumentation APK, run `./gradlew :app:assembleDebugAndroidTest`. To execute those tests, attach an Android device or start an emulator and run `./gradlew :app:connectedDebugAndroidTest`. The test uses synthetic tokens and verifies profile separation, replacement and deletion.
 
+Use **New category** next to the category filter. Assign it when creating or editing a work item. Open an existing task and select **Promote to project** to make it available as a parent.
+
 ## Configure GitHub
 
 Open **GitHub settings** in the app. Enter your repository, branch and scoped GitHub token. Select **Remember token on this device** to restore synchronization after the app restarts. A saved token is encrypted with an Android Keystore AES-GCM key and stored in the app's no-backup directory. The shared GitHub adapter gets the token on demand. Use **Disconnect and forget token** to remove the saved credential. Workspace data remains available offline.

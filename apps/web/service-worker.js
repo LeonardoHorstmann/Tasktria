@@ -6,9 +6,12 @@ const assets = new Set(/* ASSET_LIST */ [].map(path => new globalThis.URL(path, 
 const start = new globalThis.URL('./index.html', scope).href;
 
 globalThis.addEventListener('install', event => {
-  event.waitUntil(globalThis.caches.open(cacheName).then(cache =>
-    cache.addAll([...assets].map(url => new globalThis.Request(url, { cache: 'reload', credentials: 'omit' }))),
-  ));
+  event.waitUntil((async () => {
+    const cache = await globalThis.caches.open(cacheName);
+    await cache.addAll([...assets].map(url => new globalThis.Request(url, { cache: 'reload', credentials: 'omit' })));
+    // Switch only after the whole build is available. Open pages decide when to reload.
+    await globalThis.skipWaiting();
+  })());
 });
 
 globalThis.addEventListener('activate', event => {

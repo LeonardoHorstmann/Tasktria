@@ -98,9 +98,9 @@ The tests create synthetic data in memory or in temporary directories. The Node 
 
 From the checkout, run `pnpm web` and open [Tasktria on localhost](http://127.0.0.1:4173/). If the local build already exists, `node apps/web/serve.mjs` starts it directly.
 
-Create or edit work in the local workspace. To connect, open **GitHub settings**, enter the private repository in `OWNER/REPOSITORY` form, enter the `tasktria-data` branch and paste your token into the password field. The GitHub workspace is separate from the standalone local workspace. The app remembers the selected workspace and its data on this browser. Reenter the token after a reload to resume network synchronization. [Synchronization setup](docs/SYNC_PROTOCOL.md)
+Create or edit work in the local workspace. Use **New category** next to the category filter, then assign it in a work item. Open an existing task and choose **Promote to project** to keep its details and let it become a parent. To connect, open **GitHub settings**, enter the private repository in `OWNER/REPOSITORY` form, enter the `tasktria-data` branch and paste your token into the password field. The GitHub workspace is separate from the standalone local workspace. The app remembers the selected workspace and its data on this browser. Reenter the token after a reload to resume network synchronization. [Synchronization setup](docs/SYNC_PROTOCOL.md)
 
-Open the app once while the server is available to cache its files. In browsers that offer installation, use the browser menu to install Tasktria. Later, the same address can reopen the cached app and its browser workspace even while the server is unavailable. Use **Review conflicts** to compare competing values and choose the result to sync.
+Open the app once while the server is available to cache its files. In browsers that offer installation, use the browser menu to install Tasktria. Later, the same address can reopen the cached app and its browser workspace even while the server is unavailable. When **Reload to update** appears, finish any open editor and select it to load the replacement build. Use **Review conflicts** to compare competing values and choose the result to sync.
 
 
 ### Browser storage

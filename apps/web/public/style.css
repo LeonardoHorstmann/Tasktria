@@ -57,7 +57,8 @@ h2 { margin: 0; font-size: 1.4rem; }
 .filters label { color: var(--muted); font-size: .9rem; }
 input, select, textarea { padding: .58rem .65rem; border: 1px solid var(--line); background: var(--surface); color: var(--text); width: 100%; }
 select { appearance: none; padding-right: 1.75rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' stroke='%2364748b' stroke-width='2' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right .6rem center; }
-.filters select { width: auto; }
+.filters select { width: auto; max-width: 100%; }
+.filters button { padding: .45rem .65rem; font-size: .9rem; }
 .worklist { background: var(--surface); border: 1px solid var(--line); border-radius: .85rem; overflow: hidden; }
 .list-heading, .work-item { display: grid; grid-template-columns: minmax(0, 1fr) 8rem 7rem; align-items: center; gap: 1rem; width: 100%; text-align: left; padding: .85rem 1rem; }
 .list-heading { background: var(--canvas); color: var(--muted); font-weight: 650; font-size: .9rem; }

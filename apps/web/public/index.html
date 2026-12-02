@@ -37,6 +37,7 @@
       </nav>
       <div class="sidebar-footer">
         <button type="button" class="secondary" id="connection">GitHub settings</button>
+        <button type="button" class="secondary" id="update-app" hidden>Reload to update</button>
         <p id="sync-status" role="status">Opening workspace…</p>
         <button type="button" class="secondary" id="review-conflicts" hidden>Review conflicts</button>
       </div>
@@ -49,6 +50,7 @@
       <div class="filters">
         <label for="category">Category</label>
         <select id="category"><option value="">All categories</option></select>
+        <button type="button" class="secondary" id="create-category" disabled>New category</button>
         <label for="days" id="days-label" hidden>Deadline</label>
         <select id="days" hidden>
           <option value="">All deadlines</option>
@@ -81,7 +83,19 @@
       </div>
       <label>Description<textarea name="description" rows="3"></textarea></label>
       <p id="editor-error" class="error" role="alert"></p>
-      <footer><button class="primary" type="submit">Save item</button></footer>
+      <footer>
+        <button class="primary" id="save-item" type="submit">Save item</button>
+        <button class="secondary" id="promote-item" type="submit" hidden>Promote to project</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="category-editor" aria-labelledby="category-title">
+    <form id="category-form">
+      <header class="modal-heading"><h2 id="category-title">New category</h2><button type="button" class="secondary" data-close>Close</button></header>
+      <label>Category name<input name="name" required autofocus></label>
+      <p id="category-error" class="error" role="alert"></p>
+      <footer><button class="primary" type="submit">Save category</button></footer>
     </form>
   </dialog>
 

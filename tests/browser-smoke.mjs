@@ -15,6 +15,7 @@ const mounts = { github: 'packages/github/dist', 'local-web': 'packages/local-we
 const fixture = await interopFixture();
 const completion = Promise.withResolvers();
 let webOffline = false;
+let webUpgrade = false;
 const server = createServer(async (request, response) => {
   try {
     const path = request.url ?? '';
@@ -28,6 +29,11 @@ const server = createServer(async (request, response) => {
     if (path === '/sqlite-fixture.json') {
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify(fixture.snapshots));
+      return;
+    }
+    if (request.method === 'POST' && path === '/web-test-upgrade') {
+      webUpgrade = true;
+      response.writeHead(204).end();
       return;
     }
     if (request.method === 'POST' && path === '/web-test-offline') {
@@ -56,7 +62,12 @@ const server = createServer(async (request, response) => {
         js: 'text/javascript', svg: 'image/svg+xml', css: 'text/css', png: 'image/png', webmanifest: 'application/manifest+json',
       }[path.split('.').at(-1)];
       response.setHeader('Content-Type', type);
-      response.end(await readFile(join(root, 'apps/web/dist', path.split('/').slice(2).join('/'))));
+      const body = await readFile(join(root, 'apps/web/dist', path.split('/').slice(2).join('/')));
+      if (webUpgrade && path === '/web/sw.js') {
+        response.end(body.toString('utf8').replace("const cacheName = prefix + '", "const cacheName = prefix + 'upgrade-"));
+      } else {
+        response.end(body);
+      }
       return;
     }
     if (path === '/' || path === '/indexeddb-contract.js') {
@@ -94,7 +105,7 @@ try {
   const report = JSON.parse(await completion.promise);
   assert.ok(!report.error, report.error);
   await fixture.verify(report.interop);
-  assert.equal(report.passed.length, 16);
+  assert.equal(report.passed.length, 19);
   for (const name of report.passed) process.stdout.write('PASS ' + name + '\n');
   process.stdout.write(engine + ': ' + report.passed.length + ' browser checks passed\n');
 } finally {

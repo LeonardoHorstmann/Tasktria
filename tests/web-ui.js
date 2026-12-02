@@ -31,18 +31,49 @@ export async function verifyWebUi() {
     const rows = () => find('#items').textContent;
     await waitFor(() => find('#create') && !find('#create').disabled, 'Web app did not open');
     check(find('#remember-token-label').hidden, 'Ordinary browsers must not offer native credential storage');
+    click('#create-category');
+    value('#category-form [name="name"]', '   ');
+    submit('#category-form');
+    check(find('#category-error').textContent.includes('Enter a category name'), 'Whitespace-only category accepted');
+    value('#category-form [name="name"]', '  Local category  ');
+    submit('#category-form');
+    const categoryOption = () => [...find('#category').options].find(option => option.text === 'Local category');
+    await waitFor(() => !find('#category-editor').open && categoryOption(), 'Local category was not stored');
+    const localCategoryId = categoryOption().value;
+    click('#create-category');
+    value('#category-form [name="name"]', 'local CATEGORY');
+    submit('#category-form');
+    await waitFor(() => find('#category-error').textContent.includes('unique'), 'Case-insensitive duplicate category accepted');
+    click('#category-editor [data-close]');
     click('#create');
     value('#item-form [name="title"]', 'Local sample');
-    value('#item-form [name="kind"]', 'project');
+    value('#item-form [name="categoryId"]', localCategoryId);
+    value('#item-form [name="description"]', 'Original description');
     submit('#item-form');
-    await waitFor(() => rows().includes('Local sample') && !find('#editor').open, 'Local project was not created');
+    await waitFor(() => rows().includes('Local sample') && !find('#editor').open, 'Local task was not created');
     click('#items button');
+    check(!find('#promote-item').hidden, 'Existing task has no promotion action');
     value('#item-form [name="execution"]', 'ongoing');
+    click('#promote-item');
+    await waitFor(() => !find('#editor').open && rows().includes('Project') && rows().includes('Ongoing'),
+      'Promotion did not save the project and accompanying edits');
+    click('#items button');
+    check(find('#promote-item').hidden && find('#item-form [name="description"]').value === 'Original description',
+      'Promotion replaced existing item details');
+    click('#editor [data-close]');
+    click('#create');
+    value('#item-form [name="title"]', 'Child of promoted item');
+    const parentOption = [...find('#item-form [name="parentId"]').options].find(option => option.text === 'Local sample');
+    check(parentOption?.value, 'Promoted project is unavailable as a parent');
+    value('#item-form [name="parentId"]', parentOption.value);
     submit('#item-form');
-    await waitFor(() => !find('#editor').open && rows().includes('Ongoing'), 'Local project edit was not saved');
+    await waitFor(() => !find('#editor').open && rows().includes('Child of promoted item'), 'Child creation did not finish');
     click('[data-view="ongoing"]');
     check(rows().includes('Local sample'), 'Ongoing filter omitted the project');
-    const localCheck = 'Web creates and edits a local project and applies a built-in view';
+    value('#category', localCategoryId);
+    find('#category').dispatchEvent(new iframe.contentWindow.Event('change'));
+    check(rows().includes('Local sample') && rows().includes('Local category'), 'Category filter omitted the project');
+    const localCheck = 'Web creates and edits local work and applies a built-in view';
 
     click('#connection');
     value('#sync-form [name="repository"]', 'Example/tasktria-data');
@@ -58,6 +89,13 @@ export async function verifyWebUi() {
     await waitFor(() => iframe.contentWindow.tasktriaTestProvider().receipts.length === 1, 'Connected edit was not published');
     check(iframe.contentWindow.tasktriaTestProvider().state.items.some(item => item.title === 'Connected sample'),
       'Published snapshot omitted the browser edit');
+
+    const beforePromotion = iframe.contentWindow.tasktriaTestProvider().state.items.find(item => item.title === 'Connected sample');
+    [...iframe.contentDocument.querySelectorAll('#items button')].find(button => button.textContent.includes('Connected sample')).click();
+    click('#promote-item');
+    await waitFor(() => iframe.contentWindow.tasktriaTestProvider().state.items.some(item =>
+      item.id === beforePromotion.id && item.kind === 'project'), 'Promotion did not sync under the existing ID');
+    const promotionCheck = 'Task promotion keeps the work item and lets it become a parent locally and through sync';
 
     await waitFor(() => find('#sync-status').textContent.includes('Synced'), 'Browser did not acknowledge publication');
     click('#connection');
@@ -82,6 +120,12 @@ export async function verifyWebUi() {
     click('#conflicts [data-close]');
     const conflictCheck = 'Web exposes competing values and publishes the reviewed conflict choice';
 
+    click('#create-category');
+    value('#category-form [name="name"]', 'Connected category');
+    submit('#category-form');
+    await waitFor(() => iframe.contentWindow.tasktriaTestProvider().state.categories
+      .some(category => category.name === 'Connected category'), 'Connected category was not published');
+
     const app = iframe.contentWindow;
     await waitFor(() => app.navigator.serviceWorker.controller, 'Service worker did not take control');
     const manifest = await (await browser.fetch('/web/manifest.webmanifest')).json();
@@ -92,6 +136,23 @@ export async function verifyWebUi() {
     const entries = await (await browser.caches.open(cacheName)).keys();
     check(entries.length > 0 && entries.every(entry => entry.url.startsWith(app.location.origin + '/web/') &&
       !entry.headers.has('Authorization')), 'Cache contains data outside the app shell');
+
+    click('#create');
+    value('#item-form [name="title"]', 'Unsaved draft during upgrade');
+    await browser.fetch('/web-test-upgrade', { method: 'POST' });
+    const registration = await app.navigator.serviceWorker.getRegistration();
+    await registration.update();
+    await waitFor(() => !find('#update-app').hidden, 'Updated service worker stayed waiting behind an open tab');
+    check(find('#editor').open && find('#item-form [name="title"]').value === 'Unsaved draft during upgrade',
+      'A Web update interrupted an open editor');
+    click('#editor [data-close]');
+    const reloaded = new Promise(resolve => iframe.addEventListener('load', resolve, { once: true }));
+    click('#update-app');
+    await reloaded;
+    await waitFor(() => rows().includes('Connected sample'), 'Refreshing to update lost the workspace');
+    check(!!find('#create-category') && find('#update-app').hidden, 'Reload did not show the current build');
+    const updateCheck = 'An updated Web build activates without closing open editors and offers a reload';
+
     await browser.fetch('/web-test-offline', { method: 'POST' });
     check((await browser.fetch('/web/index.html')).status === 503, 'Test server still serves the app network resources');
     await load();
@@ -103,7 +164,9 @@ export async function verifyWebUi() {
     click('#local');
     await waitFor(() => rows().includes('Local sample'), 'Switching profile lost offline work');
     check(!rows().includes('Connected sample'), 'GitHub profile leaked into local workspace');
-    return [localCheck, 'Web pulls and publishes using a session token and preserves separate profiles after reload',
+    check(categoryOption()?.value === localCategoryId, 'Local category did not survive reopen');
+    const categoryCheck = 'Category creation validates names, supports assignment and filters, and queues connected changes';
+    return [localCheck, categoryCheck, promotionCheck, updateCheck, 'Web pulls and publishes using a session token and preserves separate profiles after reload',
       conflictCheck, 'PWA opens the cached app and data when its server is unavailable'];
   } finally {
     iframe.remove();
@@ -133,6 +196,11 @@ export async function verifyAndroidCredentialUi() {
     find('#sync-form').requestSubmit();
     await waitFor(() => find('#sync-status').textContent.includes('Synced'), 'Android simulation did not connect');
     check(browser.tasktriaTestNativeVault.has('43:tasktria-data'), 'Remember omitted the native credential call');
+    find('#create-category').click();
+    find('#category-form [name="name"]').value = 'Android category';
+    find('#category-form').requestSubmit();
+    await waitFor(() => iframe.contentWindow.tasktriaTestProvider().state.categories
+      .some(category => category.name === 'Android category'), 'Android category did not synchronize');
     check(!JSON.stringify(iframe.contentWindow.localStorage).includes('test-browser-token'), 'Android UI stored token on Web');
     await load();
     await waitFor(() => find('#sync-status').textContent.includes('Synced'), 'Android UI did not resume with the saved token');
