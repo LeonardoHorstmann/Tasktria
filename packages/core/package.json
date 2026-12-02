@@ -1,0 +1,8 @@
+{
+  "name": "@tasktria/core",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "exports": "./dist/index.js",
+  "dependencies": { "zod": "4.3.6" }
+}

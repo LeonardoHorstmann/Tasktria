@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import { itemSchema, operationSchema, validateState, type Change, type FieldValue, type Operation, type State } from './model.js';
+import { type ConflictReview, type Side } from './review.js';
+import { applyChange, previousChange } from './storage.js';
+
+export interface SyncStore {
+  checkpoint(): Promise<{ generation: string; pending: Operation[]; reviews: ConflictReview[] }>;
+  saveReviews(generation: string, reviews: ConflictReview[]): Promise<boolean>;
+  /** Install the reconciled snapshot and acknowledge the checkpoint in one local transaction. */
+  accept(generation: string, state: State): Promise<boolean>;
+}
+
+export interface SyncTransport {
+  /** State and receipt IDs must come from the same immutable revision. */
+  pull(): Promise<{ revision: string; state: State; receipts: readonly string[] }>;
+  /** Atomically replace the expected revision and append the supplied receipts. */
+  push(expectedRevision: string, state: State, operationIds: readonly string[]): Promise<'accepted' | 'retry'>;
+}
+
+export type SyncResult = { kind: 'current' | 'retry' } |
+  { kind: 'conflict'; operationId: string; reason: string };
+
+function canonical(value: unknown) {
+  return JSON.stringify(value, (_key, nested: unknown) => {
+    if (nested === null || typeof nested !== 'object' || Array.isArray(nested)) return nested;
+    return Object.fromEntries(Object.entries(nested).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  });
+}
+
+type Properties = Record<string, FieldValue | undefined>;
+
+function mergeProperties(base: Properties, local: Properties, remote: Properties, side?: Side, prefix = ''): Properties {
+  const merged = { ...remote };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(local)])) {
+    const edited = local[key];
+    if (edited === base[key]) continue;
+    if (remote[key] !== base[key] && remote[key] !== edited) {
+      if (side === undefined) throw new Error(`Concurrent edits to ${prefix}${key}`);
+      if (side === 'remote') continue;
+    }
+    if (edited === undefined) delete merged[key];
+    else merged[key] = edited;
+  }
+  return merged;
+}
+
+function reconcile(op: Operation, remote: Change | null, side?: Side): Change | null {
+  if (op.previous === undefined && !side) throw new Error('Operation has no preimage');
+  if (canonical(op.previous) === canonical(remote)) return op.change;
+  if (op.previous?.entity !== 'item' || op.change.entity !== 'item' || remote?.entity !== 'item') {
+    if (side) return side === 'local' ? op.change : remote;
+    throw new Error('Entity changed since the local edit');
+  }
+  const { customFields: baseFields, ...base } = op.previous.value;
+  const { customFields: localFields, ...local } = op.change.value;
+  const { customFields: remoteFields, ...theirs } = remote.value;
+  return { entity: 'item', value: itemSchema.parse({
+    ...mergeProperties(base, local, theirs, side),
+    customFields: mergeProperties(baseFields, localFields, remoteFields, side, 'custom.'),
+  }) };
+}
+
+function preview(op: Operation, incoming: Change | null, state: State, side: Side) {
+  try {
+    const change = reconcile(op, incoming, side);
+    if (change) applyChange(state, change);
+    return change;
+  } catch {
+    // Retaining the incoming entity is always valid. Offer a local outcome only if it validates.
+    return side === 'remote' ? incoming : undefined;
+  }
+}
+
+function planOperation(state: State, op: Operation, saved?: ConflictReview) {
+  const incoming = previousChange(state, op.change);
+  try {
+    const change = reconcile(op, incoming);
+    const next = change ? applyChange(state, change) : state;
+    if (!saved) return { kind: 'apply' as const, next };
+    // The earlier conflict disappeared. Show both alternatives again before publishing the queued edit.
+    const outcomes = { ...(change && { local: change }), remote: incoming };
+    return { kind: 'review' as const, incoming, outcomes, reason: 'Operation can now be merged. Review the updated outcomes.' };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const local = preview(op, incoming, state, 'local');
+    const remote = preview(op, incoming, state, 'remote') ?? null;
+    return { kind: 'review' as const, incoming, reason, outcomes: { ...(local && { local }), remote } };
+  }
+}
+
+/** Stage the exact preview reviewed by the user. Publication still requires the remote revision check. */
+export async function resolveConflict(store: SyncStore, reviewId: string, choice: Side) {
+  const checkpoint = await store.checkpoint();
+  const review = checkpoint.reviews.find(entry => entry.id === reviewId);
+  if (!review) throw new Error('Review is stale or unknown. Inspect the current conflicts.');
+  if (review.outcomes[choice] === undefined) throw new Error('This outcome violates a domain constraint');
+  if (review.choice === choice) return;
+  if (review.choice) throw new Error('A choice has already been staged for this review');
+  const reviews = checkpoint.reviews.map(entry => entry === review ? { ...entry, choice } : entry);
+  if (!await store.saveReviews(checkpoint.generation, reviews)) throw new Error('Local state changed. Inspect the current conflicts.');
+}
+
+/** One bounded reconciliation attempt. A transport error leaves unacknowledged work durable. */
+export async function synchronizeOnce(store: SyncStore, transport: SyncTransport): Promise<SyncResult> {
+  const checkpoint = await store.checkpoint();
+  const remote = await transport.pull();
+  let merged = validateState(remote.state);
+  const receipts = new Set(remote.receipts);
+  const publish: string[] = [];
+  for (const raw of checkpoint.pending) {
+    const op = operationSchema.parse(raw);
+    if (receipts.has(op.id)) continue;
+    const saved = checkpoint.reviews.find(entry => entry.operationId === op.id);
+    const plan = planOperation(merged, op, saved);
+    if (plan.kind === 'apply') {
+      merged = plan.next;
+    } else {
+      const { reason, incoming, outcomes } = plan;
+      // Always recompute the previews, including graph validation, before honoring a decision.
+      const current = saved && saved.revision === remote.revision &&
+        canonical(saved.incoming) === canonical(incoming) && canonical(saved.outcomes) === canonical(outcomes);
+      if (!current) {
+        const review: ConflictReview = {
+          id: op.id + '.' + checkpoint.generation, operationId: op.id, revision: remote.revision,
+          reason, local: op.change, base: op.previous, incoming, outcomes,
+        };
+        const reviews = checkpoint.reviews.filter(entry => entry.operationId !== op.id);
+        if (!await store.saveReviews(checkpoint.generation, [...reviews, review])) return { kind: 'retry' };
+      }
+      if (!current || !saved.choice) return { kind: 'conflict', operationId: op.id, reason };
+      const selected = outcomes[saved.choice];
+      if (selected === undefined) throw new Error('Invalid stored conflict choice');
+      if (selected) merged = applyChange(merged, selected);
+    }
+    publish.push(op.id);
+  }
+  if (publish.length) {
+    const result = await transport.push(remote.revision, merged, publish);
+    if (result === 'retry') return { kind: 'retry' };
+    if (result !== 'accepted') throw new Error('Transport did not acknowledge the batch');
+  }
+  return { kind: await store.accept(checkpoint.generation, merged) ? 'current' : 'retry' };
+}

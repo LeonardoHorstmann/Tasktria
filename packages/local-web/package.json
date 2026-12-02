@@ -1,0 +1,8 @@
+{
+  "name": "@tasktria/local-web",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "exports": "./dist/index.js",
+  "dependencies": { "@tasktria/core": "workspace:*" }
+}

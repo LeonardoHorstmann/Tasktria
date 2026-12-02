@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+.tasktria/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+tasktria-backup.json
+.env
+.env.*
+*.tsbuildinfo
+/tasktria-data/
+*.apk
+*.keystore
+*.jks

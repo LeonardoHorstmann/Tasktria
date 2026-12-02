@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { URL } from 'node:url';
+import { GitHubTransport } from '../packages/github/dist/index.js';
+import { emptyState, synchronizeOnce } from '../packages/core/dist/index.js';
+import { SqliteStore } from '../packages/local-node/dist/index.js';
+import { id, item } from './fixtures.mjs';
+
+const { Response } = globalThis;
+const base = 'a'.repeat(40);
+const next = 'b'.repeat(40);
+const tree = 'c'.repeat(40);
+const ref = 'refs/heads/tasktria-data';
+const target = { owner: 'example', repository: 'tasktria-data', repositoryId: 123, branch: 'tasktria-data' };
+
+function provider(options = {}) {
+  const history = [];
+  const snapshots = new Map([[base, { format: 'tasktria-sync-v1', state: emptyState(), receipts: [id(2)] }]]);
+  let head = base;
+  let pending;
+  const transport = new GitHubTransport(target, () => 'synthetic-token', async (url, request) => {
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, 'https://api.github.com');
+    assert.equal(request.redirect, 'error');
+    assert.equal(request.headers.Authorization, 'Bearer synthetic-token');
+    assert.equal(request.cache, 'no-store');
+    const path = parsed.pathname.replace(/^\/repos\/example\/tasktria-data/, '');
+    const method = request.method;
+    const body = request.body ? JSON.parse(request.body) : undefined;
+    history.push({ method, path, query: parsed.search, body });
+    if (method === 'GET' && path === '') {
+      return Response.json({ id: options.repositoryId ?? 123, full_name: 'example/tasktria-data', private: !options.public });
+    }
+    if (method === 'GET' && path === '/git/ref/heads/tasktria-data') {
+      return Response.json({ ref: options.unexpectedBranch ?? ref, object: { sha: head, type: 'commit' } });
+    }
+    if (method === 'GET' && path === '/contents/tasktria-state.json') {
+      assert.equal(request.headers.Accept, 'application/vnd.github.raw+json');
+      if (options.missing) return new Response(null, { status: 404 });
+      if (options.malformed) return new Response(options.malformed);
+      const revision = parsed.searchParams.get('ref');
+      assert.ok(snapshots.has(revision), 'Read must pin a commit');
+      return Response.json(snapshots.get(revision));
+    }
+    if (method === 'GET' && path === '/git/commits/' + base) {
+      return Response.json({ sha: base, tree: { sha: tree } });
+    }
+    if (method === 'POST' && path === '/git/trees') {
+      assert.equal(body.base_tree, tree);
+      assert.deepEqual(body.tree.map(({ path, mode, type }) => ({ path, mode, type })),
+        [{ path: 'tasktria-state.json', mode: '100644', type: 'blob' }]);
+      pending = JSON.parse(body.tree[0].content);
+      return Response.json({ sha: tree }, { status: 201 });
+    }
+    if (method === 'POST' && path === '/git/commits') {
+      assert.deepEqual(body.parents, [base]);
+      assert.equal(body.tree, tree);
+      return Response.json({ sha: next }, { status: 201 });
+    }
+    if (method === 'PATCH' && path === '/git/refs/heads/tasktria-data') {
+      assert.deepEqual(body, { sha: next, force: false });
+      if (options.patchStatus) {
+        if (options.race) head = 'f'.repeat(40);
+        return new Response(null, { status: options.patchStatus });
+      }
+      snapshots.set(next, pending);
+      head = next;
+      if (options.loseResponse) throw new Error('Connection lost after update');
+      return Response.json({ ref, object: { type: 'commit', sha: options.wrongSha ? base : next } });
+    }
+    throw new Error('Unexpected mock GitHub request: ' + method + ' ' + path);
+  });
+  return { transport, history };
+}
+
+test('GitHub publication preserves prior receipts and writes one fast-forward commit', async () => {
+  const { transport, history } = provider();
+  const snapshot = await transport.pull();
+  assert.deepEqual(snapshot, { revision: base, state: emptyState(), receipts: [id(2)] });
+  const state = { ...emptyState(), items: [item(1)] };
+  assert.equal(await transport.push(base, state, [id(3)]), 'accepted');
+  assert.deepEqual(await transport.pull(), { revision: next, state, receipts: [id(2), id(3)] });
+  assert.equal(history.filter(request => request.method === 'PATCH').length, 1);
+});
+
+test('GitHub refuses a public or substituted repository before accessing its branch or sending payloads', async () => {
+  for (const options of [{ public: true }, { repositoryId: 999 }]) {
+    const { transport, history } = provider(options);
+    await assert.rejects(transport.pull(), /private.*identity/);
+    await assert.rejects(transport.push(base, emptyState(), [id(3)]), /private.*identity/);
+    assert.deepEqual(history.map(request => request.method + request.path), ['GET', 'GET']);
+  }
+});
+
+test('missing, malformed, oversized or wrongly addressed snapshots do not permit writes', async () => {
+  for (const options of [
+    { missing: true }, { malformed: '{"format":"unknown"}' },
+    { malformed: 'z'.repeat(1024 * 1024 + 1) }, { unexpectedBranch: 'refs/heads/main' },
+  ]) {
+    const { transport, history } = provider(options);
+    await assert.rejects(transport.pull());
+    await assert.rejects(transport.push(base, emptyState(), [id(3)]));
+    assert.ok(history.every(request => request.method === 'GET'));
+  }
+});
+
+test('GitHub concurrency failures only trigger a retry if the head has advanced', async () => {
+  for (const patchStatus of [409, 422]) {
+    const raced = provider({ patchStatus, race: true });
+    assert.equal(await raced.transport.push(base, emptyState(), [id(3)]), 'retry');
+    const denied = provider({ patchStatus });
+    await assert.rejects(denied.transport.push(base, emptyState(), [id(3)]), new RegExp('HTTP ' + patchStatus));
+  }
+  const stale = provider();
+  assert.equal(await stale.transport.push(next, emptyState(), [id(3)]), 'retry');
+  assert.ok(stale.history.every(request => request.method === 'GET'));
+});
+
+test('GitHub lost responses and mismatched acknowledgments keep the outbox until receipts are pulled', async t => {
+  for (const [options, error] of [[{ loseResponse: true }, /Connection lost/], [{ wrongSha: true }, /acknowledge/]]) {
+    const { transport, history } = provider(options);
+    const local = new SqliteStore(':memory:');
+    t.after(() => local.close());
+    const operation = await local.commit(() => ({ entity: 'item', value: item(1) }));
+    await assert.rejects(synchronizeOnce(local, transport), error);
+    assert.deepEqual(await local.pending(), [operation]);
+    assert.equal((await synchronizeOnce(local, transport)).kind, 'current');
+    assert.deepEqual(await local.pending(), []);
+    const { receipts } = await transport.pull();
+    assert.deepEqual(receipts, [id(2), operation.id]);
+    assert.equal(history.filter(request => request.method === 'PATCH').length, 1);
+  }
+});
+
+test('GitHub rejects path injection, invalid commit IDs, and duplicate receipts', async () => {
+  for (const changes of [{ owner: '..' }, { repository: '..' }, { branch: 'refs/../main' }, { branch: 'test.lock' }]) {
+    assert.throws(() => new GitHubTransport({ ...target, ...changes }, () => 'synthetic-token'), /Invalid GitHub/);
+  }
+  const { transport, history } = provider();
+  await assert.rejects(transport.push('../', emptyState(), [id(3)]));
+  assert.deepEqual(history, []);
+  await assert.rejects(transport.push(base, emptyState(), [id(2)]), /Duplicate receipt/);
+  assert.ok(history.every(request => request.method === 'GET'));
+});

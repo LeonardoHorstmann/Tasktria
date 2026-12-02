@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tasktria browser compatibility tests</title>
+<script type="importmap">
+{ "imports": { "zod": "/zod/index.js", "@tasktria/core": "/core/index.js", "@tasktria/local-web": "/local-web/index.js" } }
+</script>
+<body>Pending
+<script type="module">
+let result;
+try {
+  const { emptyState, createWorkItem, applyChange, query } = await import('@tasktria/core');
+  const { verifyIndexedDB, sqliteRoundTrip } = await import('/indexeddb-contract.js');
+  const item = { ...createWorkItem(crypto.randomUUID(), 'Sample'), execution: 'ongoing' };
+  const state = applyChange(emptyState(), { entity: 'item', value: item });
+  const rows = query(state, { view: 'ongoing', today: '2028-01-01' });
+  if (rows.length !== 1 || rows[0].id !== item.id) throw new Error('Unexpected query result');
+  const passed = ['shared-core ongoing query', ...await verifyIndexedDB()];
+  const interop = await sqliteRoundTrip(await (await fetch('/sqlite-fixture.json')).json());
+  passed.push('SQLite and IndexedDB reconcile independent edits to the same item');
+  result = { passed, interop };
+} catch (error) {
+  result = { error: error.message };
+}
+document.body.textContent = JSON.stringify(result);
+await fetch('/result', { method: 'POST', body: document.body.textContent });
+</script>

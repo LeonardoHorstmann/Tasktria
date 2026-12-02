@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-labelledby="title">
+  <title id="title">Tasktria icon</title>
+  <g transform="translate(8 13)"><g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="5">
+    <path d="M32 2 L62 54 L2 54 Z" stroke="#64748b" stroke-opacity="0.4"/>
+    <path d="M15 29 L27 41 L51 14" stroke="#0d9488" stroke-width="7"/>
+    <g fill="#0d9488" stroke="none">
+      <circle cx="32" cy="2" r="4"/><circle cx="62" cy="54" r="4"/><circle cx="2" cy="54" r="4"/>
+    </g>
+  </g></g>
+</svg>

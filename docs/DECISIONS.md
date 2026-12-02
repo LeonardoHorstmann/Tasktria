@@ -1,0 +1,38 @@
+# Implementation decisions
+
+These are reviewable defaults for the local terminal increment. The README and CODEX_PROMPT.md supplied the requirements used here. The original architecture, data model, sync specification and roadmap referenced by those files were absent during implementation.
+
+## Shared domain
+
+- All clients can import the ES modules in `@tasktria/core`. The package compiles with ES2022 library types and no ambient Node or DOM types. Filesystem access, process management, UUID generation and local clock selection belong to adapters. Platform timers are injected into the connected synchronization session.
+- A WorkItem has one UUID and one kind, task or project. Only projects can be parents. Every commit validates references and rejects cycles, including attempts to demote a project with children. Categories are optional. Category and field names are case-insensitively unique within each type. References use UUIDs.
+- The six execution values and two overall values use lowercase wire spellings matching the README commands. They change independently. New items start in Backlog and Open with normal importance. The provisional importance levels are low, normal and high.
+- Custom field definitions support text, finite numbers, booleans and calendar dates. Each item stores a map keyed by field UUID. An absent key means detached. An attached field can carry a value or an explicit null. Comments have separate IDs and records.
+
+## Views and filters
+
+- The CLI computes today's date in the local time zone and passes it into the core. Deadlines use Gregorian YYYY-MM-DD dates. Day arithmetic uses UTC calendar boundaries to avoid daylight-saving offsets.
+- All includes closed and completed items. Ongoing selects open items whose execution is ongoing. Late selects open, unfinished items explicitly marked late or due before today. Viewing an overdue item leaves its execution status intact.
+- Finishing Soon includes open, unfinished items with deadlines, sorted earliest first. Without a window it includes overdue deadlines. The 3- and 7-day presets run from today through today plus that many calendar days, inclusive. Category selection checks the item's own category.
+- The filter grammar accepts native field names or `custom.<field-uuid>`, an operator and one value, optionally joined with AND. Double-quoted strings use JSON escaping. Comparison operators are =, !=, <, <=, > and >=. Enumerations and booleans support equality and inequality. Missing fields do not match comparisons. Explicit nulls can match the unquoted literal null. The implementation interprets data only and never executes a query as code.
+- Saved views, arbitrary sorting, grouping and additional field types require follow-on work. Confirm the defaults above against the intended specification before freezing the interchange format.
+
+## Local durability and portability
+
+The first Linux adapter uses Node's built-in SQLite on a local filesystem. It needs a Node build with SQLite support. A write takes a SQLite write lock before reading the current state, validates the proposed change, and commits a versioned snapshot, an ordered outbox entry and a new generation together. SQLite uses FULL synchronous mode and a five-second busy timeout. Readers validate data before exposing it. Unknown snapshot versions and invalid payloads stop the operation. Version 1 rewrites the snapshot per change, which trades write throughput for a small, inspectable implementation. Benchmark larger collections before introducing indexes or normalized tables.
+
+The CLI creates owner-only data files and new data directories. It resolves existing path components and rejects destinations inside this application checkout. The directory must belong to the current user and allow writes only by its owner. Use a private directory on a local filesystem. The default follows XDG_DATA_HOME with a fallback under the user's home. The source repository contains synthetic fixtures and the original branding artwork. Application data, credentials and future backups belong outside it.
+
+The first test suite uses Node's built-in runner, which can exercise the installed CLI in separate processes. The browser adapter uses an IndexedDB database scoped to the application's origin. Version 1 has a snapshot store and an outbox ordered by auto-incrementing key, with a unique index on operation UUID. A write requests strict durability and resolves after transaction completion. Receiving a database version-change event closes the old connection so an upgrade can proceed. Malformed snapshots and unknown database versions surface errors. Both adapters use the same shared-core function to construct the next snapshot and operation.
+
+Chrome and WebKitGTK passed concurrent-write, rollback, close/reopen and sync checkpoint checks. A JSON round trip between SQLite and each browser preserved edits to the same task. Browser data can be cleared by the user or evicted by the browser. Quota exhaustion, power loss, Android devices, other Linux distributions and browser authentication still need direct evaluation. The GPL-3.0-only requirement in the README and the implementation request governs the package metadata and license file.
+
+## Synchronization rehearsal
+
+Each operation records a stable UUID, timestamp, changed entity and its previous value. Independent entity changes can be replayed on a pulled state. For an existing work item, compare each native field and each custom field ID with the local preimage. Independent changes and identical edits to the same field converge. A detached field and a field containing null remain distinct. Competing values for a field, an unexpected creation or disappearance, and an invalid merged graph yield a conflict with an operation ID. A conflicting operation prevents publication of its entire batch. Other entity types still use whole-record preimage comparison. The merge policy is provisional pending the original sync specification. The local and remote copies remain available. Legacy operations lacking a preimage require reconciliation.
+
+A transport must read the state and receipts from one revision and atomically compare and replace that revision when publishing. Previously recorded receipts make retries after a lost response safe. A local generation check prevents an in-flight remote response from replacing a newer local edit. The new snapshot and acknowledgment of its checkpoint share one transaction. Network calls take place outside local transactions.
+
+A connected session schedules startup reconciliation, wakes after a durable edit, polls while active and retries failures with bounded exponential backoff. An unresolved conflict suspends polling until an edit or explicit wake. The CLI has no configured remote provider in this increment. Every ordinary CLI write queues its operation automatically and `sync status` reports the local backlog. Conflicts now have durable, revision-bound reviews in SQLite and IndexedDB. Users choose one preview per operation through the CLI or a connected session. The previews retain independent edits. Cases where a local override violates the graph allow retaining incoming. Choices are rechecked before publication.
+
+The test-only bare Git transport and simulated GitHub provider verify immutable revisions, stale-writer handling and receipt recovery. The provisional GitHub adapter uses repository identity and visibility checks and an explicit pre-initialized branch with a single versioned snapshot envelope. Credentials and live activation remain outside the CLI. The append-only branch assumption and remaining decisions are documented in [the synchronization prototype](SYNC_PROTOCOL.md).

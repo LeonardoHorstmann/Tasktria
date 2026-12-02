@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/core" },
+    { "path": "./packages/local-node" },
+    { "path": "./packages/local-web" },
+    { "path": "./packages/github" },
+    { "path": "./apps/cli" }
+  ]
+}
