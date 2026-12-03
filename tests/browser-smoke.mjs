@@ -16,7 +16,7 @@ const fixture = await interopFixture();
 const completion = Promise.withResolvers();
 let lastCheck = 'starting the browser';
 let webOffline = false;
-let webUpgrade = false;
+let webUpgrade = '';
 const server = createServer(async (request, response) => {
   try {
     const path = request.url ?? '';
@@ -40,7 +40,12 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === 'POST' && path === '/web-test-upgrade') {
-      webUpgrade = true;
+      webUpgrade = 'complete';
+      response.writeHead(204).end();
+      return;
+    }
+    if (request.method === 'POST' && path === '/web-test-incomplete-upgrade') {
+      webUpgrade = 'incomplete';
       response.writeHead(204).end();
       return;
     }
@@ -50,6 +55,10 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (webOffline && path.startsWith('/web/')) {
+      response.writeHead(503).end();
+      return;
+    }
+    if (webUpgrade === 'incomplete' && path === '/web/style.css') {
       response.writeHead(503).end();
       return;
     }
@@ -72,7 +81,7 @@ const server = createServer(async (request, response) => {
       response.setHeader('Content-Type', type);
       const body = await readFile(join(root, 'apps/web/dist', path.split('/').slice(2).join('/')));
       if (webUpgrade && path === '/web/sw.js') {
-        response.end(body.toString('utf8').replace("const cacheName = prefix + '", "const cacheName = prefix + 'upgrade-"));
+        response.end(body.toString('utf8').replace("const cacheName = prefix + '", "const cacheName = prefix + 'upgrade-" + webUpgrade + '-'));
       } else {
         response.end(body);
       }
@@ -114,7 +123,7 @@ try {
   const report = JSON.parse(await completion.promise);
   assert.ok(!report.error, report.error);
   await fixture.verify(report.interop);
-  assert.equal(report.passed.length, 22);
+  assert.equal(report.passed.length, 26);
   for (const name of report.passed) process.stdout.write('PASS ' + name + '\n');
   process.stdout.write(engine + ': ' + report.passed.length + ' browser checks passed\n');
 } finally {

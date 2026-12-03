@@ -4,7 +4,11 @@ import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, realp
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { emptyState, operationSchema, reviewSchema, savedViewSchema, type SavedView, type SavedViewStore, type ConflictReview, prepareCommit, validateState, type Change, type LocalStore, type SyncStore, type State, type Operation } from '@tasktria/core';
+import {
+  emptyNotifications, emptyState, notificationStateSchema, operationSchema, reviewSchema, savedViewSchema,
+  prepareCommit, validateState, type Change, type ConflictReview, type LocalStore, type NotificationState,
+  type NotificationStore, type Operation, type SavedView, type SavedViewStore, type State, type SyncStore,
+} from '@tasktria/core';
 
 function outsideSource(directory: string, source: string) {
   const fromSource = relative(source, directory);
@@ -40,7 +44,7 @@ export function dataFile(sourceDirectory: string, configured?: string): string {
   return database;
 }
 
-export class SqliteStore implements LocalStore, SyncStore, SavedViewStore {
+export class SqliteStore implements LocalStore, SyncStore, SavedViewStore, NotificationStore {
   private readonly db: DatabaseSync;
 
   constructor(file: string) {
@@ -50,6 +54,7 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore {
         PRAGMA busy_timeout = 5000;
         PRAGMA synchronous = FULL;
         CREATE TABLE IF NOT EXISTS saved_views (id TEXT PRIMARY KEY, name_key TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS conflict_reviews (operation_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_target (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_guard (id INTEGER PRIMARY KEY CHECK (id = 1), generation TEXT NOT NULL);
@@ -202,6 +207,23 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore {
 
   async removeView(id: string): Promise<void> {
     this.db.prepare('DELETE FROM saved_views WHERE id = ?').run(id);
+  }
+
+  private notificationState() {
+    const row = this.db.prepare('SELECT payload FROM notifications WHERE id = 1').get();
+    return row ? notificationStateSchema.parse(JSON.parse(String(row.payload))) : emptyNotifications();
+  }
+
+  async readNotifications(): Promise<NotificationState> {
+    return this.notificationState();
+  }
+
+  async updateNotifications(change: (state: NotificationState) => NotificationState) {
+    return this.transaction(() => {
+      const next = notificationStateSchema.parse(change(this.notificationState()));
+      this.db.prepare('INSERT OR REPLACE INTO notifications (id, payload) VALUES (1, ?)').run(JSON.stringify(next));
+      return next;
+    });
   }
 
   close() {

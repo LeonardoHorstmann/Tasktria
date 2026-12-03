@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { WorkItem } from './model.js';
+import { dateLabel, dayNumber } from './dates.js';
 
 export interface WorkSchedule {
   startDate?: string | undefined;
@@ -45,10 +46,6 @@ export function workSchedules(items: readonly WorkItem[]): Map<string, WorkSched
   }
   return schedules;
 }
-
-const dayMs = 86_400_000;
-const dayNumber = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs;
-const dateLabel = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10);
 
 export type GanttBar = { offset: number; width: number; marker: boolean };
 export interface GanttRow extends WorkSchedule {

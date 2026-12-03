@@ -26,6 +26,8 @@ Updated clients read existing snapshots and queue entries without migration. New
 
 Start dates merge like other native scalar fields. The reconciliation engine compares dependency lists by IDs. Different concurrent edits to the same list go to conflict review. A proposed merge that creates a dependency cycle, leaves a dangling reference or violates the project dependency rule also goes to review. Its pending operations remain durable.
 
+Recurrence and reminder edits may add optional `repeat`, `deadlineReminder`, and `alertAt` fields to a work item. Update every client before syncing these fields. The date pair and recurrence rule merge together on recurring items. Deadline reminders merge as one configuration. The queue, popup settings and dismissals remain device-local. [Recurrence decisions](DECISIONS.md#recurrence-and-reminders)
+
 ## Shared token authentication
 
 Tasktria authenticates to the GitHub REST API over HTTPS with a bearer token. In your GitHub account settings, create a **fine-grained personal access token** with the repository selected under **Only select repositories**. Give it **Contents: Read and write** for synchronization. GitHub handles repository access and token revocation. [GitHub token setup](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) · [GitHub reference permissions](https://docs.github.com/en/rest/git/refs#update-a-reference)

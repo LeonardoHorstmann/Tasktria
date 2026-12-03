@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { z } from 'zod';
+import { alertTimeSchema, deadlineReminderSchema, repeatRuleSchema } from './reminder-rules.js';
 
 export const executions = ['backlog', 'planned', 'ongoing', 'blocked', 'done', 'late'] as const;
 export const overallStatuses = ['open', 'closed'] as const;
@@ -26,9 +27,15 @@ export const itemSchema = z.strictObject({
   deadline: deadlineSchema.optional(),
   dependencyIds: z.array(id).transform(ids => [...ids].sort()).optional(),
   estimatedHours: z.number().nonnegative().optional(),
+  repeat: repeatRuleSchema.optional(),
+  deadlineReminder: deadlineReminderSchema.optional(),
+  alertAt: alertTimeSchema.optional(),
   customFields: z.record(id, fieldValueSchema),
 }).refine(item => !item.startDate || !item.deadline || item.startDate <= item.deadline, {
   message: 'Start date must be on or before the deadline', path: ['startDate'],
+}).refine(item => !item.repeat || (!!item.deadline &&
+  (!item.repeat.lastCompletedDeadline || item.repeat.lastCompletedDeadline < item.deadline)), {
+  message: 'Repeating work needs a deadline after its last completed occurrence', path: ['repeat'],
 });
 export const commentSchema = z.strictObject({ id, itemId: id, body: label, createdAt: z.iso.datetime() });
 const recordChanges = [

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
-  emptyState, operationSchema, reviewSchema, savedViewSchema, type SavedView, type SavedViewStore, type ConflictReview, prepareCommit, validateState,
-  type Change, type LocalStore, type Operation, type State, type SyncStore,
+  emptyNotifications, emptyState, notificationStateSchema, operationSchema, reviewSchema, savedViewSchema, prepareCommit, validateState,
+  type Change, type ConflictReview, type LocalStore, type NotificationState, type NotificationStore,
+  type Operation, type SavedView, type SavedViewStore, type State, type SyncStore,
 } from '@tasktria/core';
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
@@ -37,7 +38,12 @@ async function readViews(tx: IDBTransaction): Promise<SavedView[]> {
   return raw === undefined ? [] : savedViewSchema.array().parse(raw);
 }
 
-export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore {
+async function readNotificationState(tx: IDBTransaction) {
+  const raw: unknown = await result(tx.objectStore('snapshot').get('notifications'));
+  return raw === undefined ? emptyNotifications() : notificationStateSchema.parse(raw);
+}
+
+export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore, NotificationStore {
   private constructor(private readonly db: IDBDatabase) {
     db.onversionchange = () => db.close();
   }
@@ -159,6 +165,18 @@ export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore {
     await this.transaction(['snapshot'], 'readwrite', async tx => {
       const views = await readViews(tx);
       tx.objectStore('snapshot').put(views.filter(view => view.id !== id), 'views');
+    });
+  }
+
+  async readNotifications(): Promise<NotificationState> {
+    return this.transaction(['snapshot'], 'readonly', readNotificationState);
+  }
+
+  async updateNotifications(change: (state: NotificationState) => NotificationState) {
+    return this.transaction(['snapshot'], 'readwrite', async tx => {
+      const next = notificationStateSchema.parse(change(await readNotificationState(tx)));
+      tx.objectStore('snapshot').put(next, 'notifications');
+      return next;
     });
   }
 

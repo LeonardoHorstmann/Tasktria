@@ -18,12 +18,13 @@ export async function verifyWebUi(mark) {
   iframe.title = 'Tasktria test workspace';
   browser.document.body.append(iframe);
   try {
-    function load() {
+    function load(path = '/web/') {
       return new Promise(resolve => {
         iframe.addEventListener('load', resolve, { once: true });
-        iframe.src = '/web/';
+        iframe.src = path;
       });
     }
+    browser.localStorage.setItem('tasktria.web.target.v1', '{invalid');
     await load();
     const find = selector => iframe.contentDocument.querySelector(selector);
     const click = selector => find(selector).click();
@@ -32,6 +33,12 @@ export async function verifyWebUi(mark) {
     const change = selector => find(selector).dispatchEvent(new iframe.contentWindow.Event('change', { bubbles: true }));
     const rows = () => find('#items').textContent;
     await waitFor(() => find('#create') && !find('#create').disabled, 'Web app did not open');
+    check(find('#workspace-error').textContent.includes('workspace selection could not be read'), 'Malformed preference was not reported');
+    click('#connection');
+    check(find('#settings').open, 'Workspace recovery settings did not open');
+    click('#settings [data-close]');
+    click('.skip-link');
+    check(iframe.contentDocument.activeElement === find('#workspace'), 'Skip link did not focus the workspace');
     check(find('#remember-token-label').hidden, 'Ordinary browsers must not offer native credential storage');
     click('#create-category');
     value('#category-form [name="name"]', '   ');
@@ -80,6 +87,18 @@ export async function verifyWebUi(mark) {
     find('#category').dispatchEvent(new iframe.contentWindow.Event('change'));
     check(rows().includes('Local sample') && rows().includes('Local category'), 'Category filter omitted the project');
     const localCheck = 'Web creates and edits local work and applies a built-in view';
+    const focusedRow = find('#items button');
+    focusedRow.focus();
+    iframe.contentWindow.dispatchEvent(new iframe.contentWindow.Event('focus'));
+    await waitFor(() => !focusedRow.isConnected && iframe.contentDocument.activeElement?.dataset.itemId === focusedRow.dataset.itemId,
+      'A background refresh lost keyboard focus on a work item');
+    click('#items button');
+    const opener = find('#items button');
+    iframe.contentWindow.dispatchEvent(new iframe.contentWindow.Event('focus'));
+    await waitFor(() => !opener.isConnected, 'The item list was not refreshed with its editor open');
+    click('#editor [data-close]');
+    await waitFor(() => iframe.contentDocument.activeElement === find('#items button'), 'Closing the editor did not return to the work item');
+    const navigationCheck = 'Workspace skip link and recovery work, and item focus survives a refresh and editor closure';
     await mark('checking the filtered Gantt and saved view');
     click('#toggle-gantt');
     check(find('#toggle-gantt').getAttribute('aria-pressed') === 'true' && find('.gantt-bar[data-kind="project"]') &&
@@ -104,6 +123,54 @@ export async function verifyWebUi(mark) {
     await waitFor(() => find('#saved-view').value, 'Gantt recipe was not saved');
     const localScheduleId = find('#saved-view').value;
     const ganttCheck = 'Gantt preserves filters and groups, derives project dates and marks unfinished dependencies';
+
+    await mark('checking calendar periods and navigation');
+    iframe.style.width = '960px';
+    click('#toggle-calendar');
+    value('#calendar-date', '2028-02-29');
+    submit('#calendar-controls');
+    const dateCells = () => [...iframe.contentDocument.querySelectorAll('#items .calendar-day')];
+    check(find('#toggle-gantt').getAttribute('aria-pressed') === 'false' && dateCells().length === 29 &&
+      !find('#calendar-weekdays').hidden && rows().includes('Local sample') && !rows().includes('Child of promoted item'),
+    'Calendar February grid incompatible with leap days or active filters');
+    value('#calendar-period', 'week');
+    change('#calendar-period');
+    check(dateCells().length === 7 && find('#calendar-range').textContent === '2028-02-28 to 2028-03-05',
+      'Calendar week has the wrong bounds');
+    value('#calendar-period', 'day');
+    change('#calendar-period');
+    check(dateCells().length === 1 && dateCells()[0].querySelector('time').dateTime === '2028-02-29' && rows().includes('Starts'),
+      'Day did not show the date and project start');
+    click('#calendar-next');
+    check(dateCells()[0].querySelector('time').dateTime === '2028-03-01', 'Next did not advance one day');
+    click('#items .calendar-entry');
+    check(find('#editor').open && find('#item-form [name="title"]').value === 'Local sample', 'Calendar item did not open its editor');
+    click('#editor [data-close]');
+    value('#calendar-period', 'custom');
+    change('#calendar-period');
+    value('#calendar-from', '2028-02-29');
+    value('#calendar-to', '2028-04-01');
+    submit('#calendar-controls');
+    check(find('#calendar-range').textContent.includes('Page 1 of 2') && rows().includes('Local sample'), 'Custom range did not show page one');
+    click('#calendar-next');
+    check(find('#calendar-range').textContent.includes('Page 2 of 2') && !find('#empty').hidden, 'Custom range did not show an empty page two');
+    click('#calendar-prev');
+    value('#calendar-to', '2028-02-28');
+    submit('#calendar-controls');
+    check(find('#view-error').textContent.includes('on or after') && rows().includes('Local sample'), 'Reverse dates replaced the active range');
+    value('#calendar-to', '2028-03-03');
+    submit('#calendar-controls');
+    value('#view-name', 'Calendar review');
+    submit('#save-view');
+    await waitFor(() => find('#saved-view').value, 'Calendar recipe was not saved');
+    const localCalendarId = find('#saved-view').value;
+    iframe.style.width = '320px';
+    click('#show-list');
+    check(find('#show-list').getAttribute('aria-pressed') === 'true' && !find('#calendar-controls').matches(':not([hidden])') &&
+      iframe.contentDocument.documentElement.scrollWidth <= iframe.contentDocument.documentElement.clientWidth + 1,
+    'The layout picker or list overflowed on a narrow screen');
+    iframe.style.width = '';
+    const calendarCheck = 'Calendar displays filtered work across day, week, month and custom periods and reopens its recipe offline';
 
     click('#connection');
     value('#sync-form [name="repository"]', 'Example/tasktria-data');
@@ -159,7 +226,8 @@ export async function verifyWebUi(mark) {
 
     await mark('checking the PWA upgrade');
     const app = iframe.contentWindow;
-    await waitFor(() => app.navigator.serviceWorker.controller, 'Service worker did not take control');
+    await waitFor(() => app.navigator.serviceWorker.controller && find('#app-status').textContent.includes('Ready to open offline'),
+      'Service worker did not report offline readiness');
     const manifest = await (await browser.fetch('/web/manifest.webmanifest')).json();
     check(manifest.display === 'standalone' && manifest.start_url === './' && manifest.icons.some(icon => icon.src.endsWith('.svg')),
       'Invalid app manifest');
@@ -169,10 +237,36 @@ export async function verifyWebUi(mark) {
     check(entries.length > 0 && entries.every(entry => entry.url.startsWith(app.location.origin + '/web/') &&
       !entry.headers.has('Authorization')), 'Cache contains data outside the app shell');
 
+    let prompted = false;
+    const offer = new app.Event('beforeinstallprompt', { cancelable: true });
+    offer.prompt = async () => { prompted = true; return { outcome: 'accepted' }; };
+    app.dispatchEvent(offer);
+    check(!find('#install-app').hidden && offer.defaultPrevented, 'Browser install offer is not exposed in the app');
+    click('#install-app');
+    check(prompted && find('#install-app').hidden, 'Install action did not use the browser prompt');
+    const installCheck = 'The app reports offline readiness and exposes the browser installation prompt when offered';
+
+    const registration = await app.navigator.serviceWorker.getRegistration();
+    const stableWorker = app.navigator.serviceWorker.controller;
+    await browser.fetch('/web-test-incomplete-upgrade', { method: 'POST' });
+    const failedInstall = new Promise(resolve => {
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing;
+        installing.addEventListener('statechange', () => { if (installing.state === 'redundant') resolve(); });
+        if (installing.state === 'redundant') resolve();
+      }, { once: true });
+    });
+    await registration.update();
+    await failedInstall;
+    check(app.navigator.serviceWorker.controller === stableWorker && find('#update-app').hidden &&
+      !(await browser.caches.keys()).some(name => name.includes('upgrade-incomplete-')),
+    'An incomplete update displaced the offline app or left a partial cache');
+
+    click('#toggle-gantt');
+    check(find('#toggle-gantt').getAttribute('aria-pressed') === 'true', 'Gantt was unavailable before update');
     click('#create');
     value('#item-form [name="title"]', 'Unsaved draft during upgrade');
     await browser.fetch('/web-test-upgrade', { method: 'POST' });
-    const registration = await app.navigator.serviceWorker.getRegistration();
     await registration.update();
     await waitFor(() => !find('#update-app').hidden, 'Updated service worker stayed waiting behind an open tab');
     check(find('#editor').open && find('#item-form [name="title"]').value === 'Unsaved draft during upgrade',
@@ -183,13 +277,14 @@ export async function verifyWebUi(mark) {
     await mark('waiting for the updated page to reload');
     await reloaded;
     await waitFor(() => rows().includes('Connected sample'), 'Refreshing to update lost the workspace');
-    check(!!find('#create-category') && find('#update-app').hidden, 'Reload did not show the current build');
+    check(!!find('#create-category') && find('#update-app').hidden && find('#toggle-gantt').getAttribute('aria-pressed') === 'true',
+      'Reload did not show the current build and restore the selected view');
     const updateCheck = 'An updated Web build activates without closing open editors and offers a reload';
 
     await mark('reopening the app without its server');
     await browser.fetch('/web-test-offline', { method: 'POST' });
     check((await browser.fetch('/web/index.html')).status === 503, 'Test server still serves the app network resources');
-    await load();
+    await load('/web/?resume=1');
     await waitFor(() => rows().includes('Connected sample'), 'Bound profile did not survive an offline reload');
     check(iframe.contentWindow.tasktriaTestProvider().apiCalls === 0, 'Reload reused a token');
     check(!JSON.stringify(iframe.contentWindow.localStorage).includes('test-browser-token'), 'Token stored in localStorage');
@@ -199,6 +294,10 @@ export async function verifyWebUi(mark) {
     await waitFor(() => rows().includes('Local sample'), 'Switching profile lost offline work');
     check(!rows().includes('Connected sample'), 'GitHub profile leaked into local workspace');
     check(categoryOption()?.value === localCategoryId, 'Local category did not survive reopen');
+    value('#saved-view', localCalendarId);
+    change('#saved-view');
+    check(find('#calendar-period').value === 'custom' && find('#calendar-range').textContent === '2028-02-29 to 2028-03-03' &&
+      rows().includes('Local sample') && !rows().includes('Child of promoted item'), 'Saved calendar lost layout, dates or filters offline');
     value('#saved-view', localScheduleId);
     change('#saved-view');
     check(find('.gantt-bar[data-kind="project"]') && rows().includes('Local sample') && !rows().includes('Child of promoted item'),
@@ -213,6 +312,48 @@ export async function verifyWebUi(mark) {
     change('#category');
     const savedCheck = 'Saved views persist offline per workspace and can be removed';
     const categoryCheck = 'Category creation validates names, supports assignment and filters, and queues connected changes';
+    await mark('checking recurring work and reminders offline');
+    click('#create');
+    value('#item-form [name="title"]', 'Recurring inventory');
+    value('#item-form [name="deadline"]', '2096-01-31');
+    find('#item-reminders').open = true;
+    value('#repeat-frequency', 'monthly');
+    change('#repeat-frequency');
+    value('#reminder-days', '1');
+    value('#reminder-time', '09:00');
+    value('#reminder-zone', 'UTC');
+    value('#one-time-alert', '2000-01-02T12:00');
+    submit('#item-form');
+    await waitFor(() => !find('#editor').open && find('#open-notifications').textContent.includes('(1)'), 'Due alert did not appear offline');
+    click('#open-notifications');
+    await waitFor(() => find('#notification-list').textContent.includes('Due · Scheduled alert') &&
+      find('#notification-list').textContent.includes('Upcoming · Deadline reminder'), 'Notification center omitted due or upcoming work');
+    const browserPops = [];
+    const notificationWindow = iframe.contentWindow;
+    notificationWindow.Notification = class {
+      static permission = 'default';
+      static async requestPermission() { this.permission = 'granted'; return 'granted'; }
+    };
+    const registrationPrototype = Object.getPrototypeOf(await notificationWindow.navigator.serviceWorker.getRegistration());
+    registrationPrototype.showNotification = async (title, options) => { browserPops.push({ title, options }); };
+    click('#notification-popups');
+    await waitFor(() => browserPops.length === 1, 'Enabled Web popups did not deliver the due alert');
+    iframe.contentWindow.dispatchEvent(new iframe.contentWindow.Event('focus'));
+    click('#notifications [data-close]');
+    click('#open-notifications');
+    find('#notification-list button[aria-label="Dismiss reminder for Recurring inventory"]').click();
+    await waitFor(() => !find('#notification-list').textContent.includes('Scheduled alert'), 'Due alert was not dismissed');
+    check(browserPops.length === 1, 'A refresh showed a duplicate browser popup');
+    await load('/web/?reminders=1');
+    await waitFor(() => !find('#open-notifications').disabled && rows().includes('Recurring inventory'), 'Reminder workspace was not reopened offline');
+    click('#open-notifications');
+    await waitFor(() => find('#notification-list').textContent.includes('Deadline reminder'), 'Deadline reminder did not survive offline reload');
+    check(!find('#notification-list').textContent.includes('Scheduled alert'), 'Dismissed reminder came back after reload');
+    click('#notification-list .notification-item');
+    check(find('#editor').open && find('#repeat-frequency').value === 'monthly', 'Notification did not reopen its recurring work item');
+    click('#complete-occurrence');
+    await waitFor(() => !find('#editor').open && rows().includes('2096-02-29'), 'Completing a recurring item did not advance its deadline');
+    const remindersCheck = 'Web repeats work on completion and handles due, scheduled, dismissed and popup alerts offline';
     await mark('checking offline everyday editing');
     click('#manage-fields');
     for (const [name, type] of [['Cost', 'number'], ['Reviewed', 'boolean'], ['Review date', 'date'], ['Reference', 'text']]) {
@@ -297,8 +438,9 @@ export async function verifyWebUi(mark) {
     await waitFor(() => ![...find('#category').options].some(option => option.value === localCategoryId), 'Unused category removal was not saved');
 
     const editingCheck = 'Everyday editing stores typed fields, comments, stable category names and confirmed removals while offline';
-    return [localCheck, categoryCheck, promotionCheck, updateCheck, editingCheck, ganttCheck, savedCheck, 'Web pulls and publishes using a session token and preserves separate profiles after reload',
-      conflictCheck, 'PWA opens the cached app and data when its server is unavailable'];
+    return [localCheck, categoryCheck, promotionCheck, updateCheck, editingCheck, ganttCheck, calendarCheck, savedCheck, navigationCheck, installCheck,
+      'Web pulls and publishes using a session token and preserves separate profiles after reload',
+      conflictCheck, remindersCheck, 'PWA opens the cached app and data when its server is unavailable'];
   } finally {
     iframe.remove();
   }
@@ -308,6 +450,7 @@ export async function verifyAndroidCredentialUi() {
   const iframe = browser.document.createElement('iframe');
   iframe.title = 'Simulated Android workspace';
   browser.tasktriaTestNativeVault = new Map();
+  browser.tasktriaTestReminderPlan = [];
   browser.document.body.append(iframe);
   try {
     function load() {
@@ -333,6 +476,18 @@ export async function verifyAndroidCredentialUi() {
     await waitFor(() => iframe.contentWindow.tasktriaTestProvider().state.categories
       .some(category => category.name === 'Android category'), 'Android category did not synchronize');
     check(!JSON.stringify(iframe.contentWindow.localStorage).includes('test-browser-token'), 'Android UI stored token on Web');
+    find('#create').click();
+    find('#item-form [name="title"]').value = 'Android scheduled work';
+    find('#one-time-alert').value = '2096-02-29T12:00';
+    find('#item-form').requestSubmit();
+    await waitFor(() => !find('#editor').open && find('#items').textContent.includes('Android scheduled work'), 'Android alert work was not saved');
+    find('#open-notifications').click();
+    find('#notification-popups').click();
+    await waitFor(() => browser.tasktriaTestReminderPlan.some(alert =>
+      alert.title === 'Android scheduled work' && alert.at > Date.now()), 'Android popup setup did not schedule the native alarm');
+    find('#notification-popups').click();
+    await waitFor(() => browser.tasktriaTestReminderPlan.length === 0, 'Android popup disable did not clear the native plan');
+    find('#notifications [data-close]').click();
     await load();
     await waitFor(() => find('#sync-status').textContent.includes('Synced'), 'Android UI did not resume with the saved token');
     find('#connection').click();
@@ -344,9 +499,10 @@ export async function verifyAndroidCredentialUi() {
     find('#connection').click();
     find('#local').click();
     await waitFor(() => find('#profile').textContent === 'Local workspace', 'Fallback to local workspace failed');
-    return 'Android bridge simulation saves, restores and forgets an opt-in token';
+    return 'Android bridge simulation saves and removes credentials and replaces an opt-in reminder schedule';
   } finally {
     iframe.remove();
     delete browser.tasktriaTestNativeVault;
+    delete browser.tasktriaTestReminderPlan;
   }
 }

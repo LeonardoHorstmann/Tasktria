@@ -8,6 +8,7 @@ public final class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(TasktriaCredentialsPlugin.class);
+        registerPlugin(TasktriaRemindersPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

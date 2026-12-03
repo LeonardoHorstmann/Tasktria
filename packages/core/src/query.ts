@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { deadlineSchema, executions, importances, overallStatuses, type CustomField, type FieldValue, type State, type WorkItem } from './model.js';
 import { ganttTimeline, workSchedules, type WorkSchedule } from './schedule.js';
+import { buildCalendar, calendarSettingsSchema } from './calendar.js';
 
 type Operator = '=' | '!=' | '<' | '<=' | '>' | '>=';
 type Value = FieldValue | undefined;
@@ -17,8 +18,10 @@ export const viewPresetSchema = z.strictObject({
   sortBy: fieldKey.optional(),
   sortDirection: z.enum(['asc', 'desc']).optional(),
   groupBy: fieldKey.optional(),
-  layout: z.enum(['list', 'gantt']).optional(),
+  layout: z.enum(['list', 'gantt', 'calendar']).optional(),
+  calendar: calendarSettingsSchema.optional(),
 }).refine(preset => preset.days === undefined || preset.view === 'soon', 'Days can only be applied to Finishing Soon')
+  .refine(preset => preset.calendar === undefined || preset.layout === 'calendar', 'Calendar settings require the calendar layout')
   .refine(preset => preset.sortDirection === undefined || preset.sortBy !== undefined, 'Sort direction requires a sort field');
 export type ViewPreset = z.infer<typeof viewPresetSchema>;
 export interface QueryGroup {
@@ -202,5 +205,10 @@ export function executeView(state: State, input: ViewPreset, today: string) {
   const items = filterItems(state, { ...preset, today }, schedules);
   const groups = preset.groupBy ? groupItems(state, items, preset.groupBy, schedules) : undefined;
   const timeline = preset.layout === 'gantt' ? ganttTimeline(groups?.flatMap(group => group.items) ?? items, schedules) : undefined;
-  return { items, groups, schedules, timeline };
+  const calendar = preset.layout === 'calendar' ? buildCalendar(
+    preset.calendar ?? { period: 'month' }, today,
+    groups?.flatMap(group => group.items.map(item => ({ item, group: group.label }))) ?? items.map(item => ({ item })),
+    schedules,
+  ) : undefined;
+  return { items, groups, schedules, timeline, calendar };
 }

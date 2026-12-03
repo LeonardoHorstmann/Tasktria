@@ -23,6 +23,7 @@
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
   <div class="shell">
     <aside class="sidebar">
       <picture>
@@ -36,14 +37,17 @@
         <button type="button" data-view="late">Late</button>
       </nav>
       <div class="sidebar-footer">
+        <button type="button" class="secondary" id="open-notifications" disabled>Notifications</button>
         <button type="button" class="secondary" id="manage-fields" disabled>Custom fields</button>
         <button type="button" class="secondary" id="connection">GitHub settings</button>
+        <button type="button" class="secondary" id="install-app" hidden>Install Tasktria</button>
         <button type="button" class="secondary" id="update-app" hidden>Reload to update</button>
         <p id="sync-status" role="status">Opening workspace…</p>
+        <p id="app-status" role="status" hidden></p>
         <button type="button" class="secondary" id="review-conflicts" hidden>Review conflicts</button>
       </div>
     </aside>
-    <main>
+    <main id="workspace" tabindex="-1">
       <header class="overview">
         <div><p class="aux" id="profile">Local workspace</p><h1 id="heading">All work</h1></div>
         <button type="button" id="create" class="primary" disabled>New item</button>
@@ -60,8 +64,35 @@
           <option value="3">Next 3 days</option>
           <option value="7">Next 7 days</option>
         </select>
-        <button class="secondary" type="button" id="toggle-gantt" aria-pressed="false">Gantt</button>
       </div>
+      <div class="view-navigation">
+        <div class="layout-picker" role="group" aria-label="View layout">
+          <button class="secondary" type="button" id="show-list" aria-pressed="true">List</button>
+          <button class="secondary" type="button" id="toggle-gantt" aria-pressed="false">Gantt</button>
+          <button class="secondary" type="button" id="toggle-calendar" aria-pressed="false">Calendar</button>
+        </div>
+        <label for="saved-view">Saved views</label>
+        <select id="saved-view"><option value="">Choose a saved view</option></select>
+        <button type="button" class="secondary" id="remove-view" disabled>Remove view</button>
+      </div>
+      <form id="calendar-controls" class="calendar-controls" aria-label="Calendar dates" hidden>
+        <div class="calendar-actions">
+          <button class="secondary" id="calendar-prev" type="button">Previous</button>
+          <button class="secondary" id="calendar-today" type="button">Today</button>
+          <button class="secondary" id="calendar-next" type="button">Next</button>
+          <p id="calendar-range" role="status"></p>
+        </div>
+        <div class="calendar-dates">
+          <label>Period<select id="calendar-period">
+            <option value="day">Day</option><option value="week">Week</option>
+            <option value="month" selected>Month</option><option value="custom">Custom range</option>
+          </select></label>
+          <label id="calendar-date-label">Date<input type="date" id="calendar-date" required></label>
+          <label id="calendar-from-label" hidden>From<input type="date" id="calendar-from" required disabled></label>
+          <label id="calendar-to-label" hidden>To<input type="date" id="calendar-to" required disabled></label>
+          <button class="secondary" type="submit">Show dates</button>
+        </div>
+      </form>
       <details class="view-controls">
         <summary>Filters, sort &amp; group</summary>
         <form id="view-filters">
@@ -87,8 +118,6 @@
         </form>
         <form id="save-view">
           <div class="view-inputs">
-            <label>Saved views<select id="saved-view"></select></label>
-            <button type="button" class="secondary" id="remove-view" disabled>Remove view</button>
             <label>View name<input id="view-name" autocomplete="off" required></label>
             <button type="submit" class="secondary">Save view</button>
           </div>
@@ -97,8 +126,11 @@
       <p id="view-error" class="error" role="alert"></p>
       <p id="workspace-error" class="error" role="alert"></p>
       <div class="worklist">
+        <p id="results-error" class="error" role="alert"></p>
+        <p id="results-status" class="results-status" role="status"></p>
         <div class="list-heading" id="list-heading" aria-hidden="true"><span>Work item</span><span>Execution</span><span>Deadline</span></div>
-        <ul id="items" aria-label="Work items"></ul>
+        <div id="calendar-weekdays" aria-hidden="true" hidden></div>
+        <ul id="items" aria-label="Work items" tabindex="-1"></ul>
         <p id="empty">Loading work items…</p>
       </div>
     </main>
@@ -121,6 +153,21 @@
       </div>
       <label>Description<textarea name="description" rows="3"></textarea></label>
       <p id="project-schedule" class="aux" hidden></p>
+      <details id="item-reminders">
+        <summary>Repeat and reminders</summary>
+        <div class="columns">
+          <label>Repeat<select id="repeat-frequency">
+            <option value="">Never</option><option value="daily">Daily</option><option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option><option value="yearly">Yearly</option>
+          </select></label>
+          <label>Repeat every<input type="number" id="repeat-interval" min="1" step="1" value="1" required disabled></label>
+          <label>Days before deadline<input type="number" id="reminder-days" min="0" step="1" placeholder="Off"></label>
+          <label>Reminder time<input type="time" id="reminder-time" value="09:00"></label>
+          <label>Reminder time zone<input id="reminder-zone" autocomplete="off" spellcheck="false"></label>
+          <label>One-time alert (device time)<input type="datetime-local" id="one-time-alert"></label>
+        </div>
+        <p class="aux" id="last-occurrence" hidden></p>
+      </details>
       <details id="item-dependencies">
         <summary>Dependencies</summary>
         <p class="aux">Select the work items that must finish first. Projects can only depend on projects.</p>
@@ -133,11 +180,20 @@
       <p id="editor-error" class="error" role="alert"></p>
       <footer>
         <button class="primary" id="save-item" type="submit">Save item</button>
+        <button class="secondary" id="complete-occurrence" type="submit" hidden>Complete occurrence</button>
         <button class="secondary" id="promote-item" type="submit" hidden>Promote to project</button>
         <button class="secondary" id="open-comments" type="button" hidden>Comments</button>
         <button class="secondary" id="remove-item" type="button" hidden>Remove item</button>
       </footer>
     </form>
+  </dialog>
+
+  <dialog id="notifications" aria-labelledby="notifications-title">
+    <header class="modal-heading"><h2 id="notifications-title">Notifications</h2><button type="button" class="secondary" data-close>Close</button></header>
+    <label class="checkbox popup-option"><input id="notification-popups" type="checkbox"> Show device notifications</label>
+    <p class="aux" id="notification-help"></p>
+    <p class="error" id="notification-error" role="alert"></p>
+    <ul id="notification-list"></ul>
   </dialog>
 
   <dialog id="category-editor" aria-labelledby="category-title">

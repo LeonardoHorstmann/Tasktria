@@ -179,3 +179,59 @@ test('Gantt shares filters, grouping and sort, and plots date markers with a fil
   assert.equal(row.invalidRange, true);
   assert.equal(row.bar, undefined);
 });
+
+test('calendar day, Monday week and month cover leap days and year boundaries', () => {
+  const calendar = (period, today) => executeView(emptyState(), { layout: 'calendar', calendar: { period } }, today).calendar;
+  const day = calendar('day', '2028-02-29');
+  assert.deepEqual(day.days, [{ date: '2028-02-29', weekday: 1, entries: [] }]);
+  const week = calendar('week', '2028-01-01');
+  assert.equal(week.from, '2027-12-27');
+  assert.equal(week.to, '2028-01-02');
+  const month = calendar('month', '2028-02-29');
+  assert.equal(month.days.length, 29);
+  assert.deepEqual(month.previous, { period: 'month', date: '2028-01-31' });
+  assert.deepEqual(month.next, { period: 'month', date: '2028-03-01' });
+  const last = calendar('month', '9999-12-31');
+  assert.equal(last.to, '9999-12-31');
+  assert.equal(last.next, undefined);
+  assert.equal(calendar('week', '0000-01-01').previous, undefined);
+});
+
+test('calendar places filtered work on every active date, including derived project dates', () => {
+  const state = validateState({ ...fixture(), items: [
+    item(1, { kind: 'project', categoryId: id(100), customFields: { [id(200)]: 5 } }),
+    item(2, { parentId: id(1), startDate: '2028-02-28', deadline: '2028-03-02' }),
+    item(3, { startDate: '2028-02-29', categoryId: id(100), customFields: { [id(200)]: 7 } }),
+    item(4, { deadline: '2028-03-02', categoryId: id(100), customFields: { [id(200)]: 4 } }),
+    item(5, { categoryId: id(100), customFields: { [id(200)]: 1 } }),
+    item(6, { deadline: '2028-03-01', categoryId: id(100), customFields: { [id(200)]: 0 } }),
+  ] });
+  const { calendar } = executeView(state, {
+    layout: 'calendar', calendar: { period: 'custom', from: '2028-02-29', to: '2028-03-02' },
+    categoryId: id(100), where: 'custom.' + id(200) + ' >= 1', groupBy: 'categoryId',
+    sortBy: 'title', sortDirection: 'desc',
+  }, '2028-06-01');
+  assert.equal(calendar.count, 3);
+  assert.deepEqual(calendar.days.map(day => day.entries.map(({ item, starts, due, group }) => [item.id, starts, due, group])), [
+    [[id(3), true, false, 'Sample category'], [id(1), false, false, 'Sample category']],
+    [[id(1), false, false, 'Sample category']],
+    [[id(4), false, true, 'Sample category'], [id(1), false, true, 'Sample category']],
+  ]);
+});
+
+test('custom calendar pages cover the inclusive range and reject reverse dates or invalid pages', () => {
+  const today = '2028-02-29';
+  const show = calendar => executeView(emptyState(), { layout: 'calendar', calendar }, today).calendar;
+  const first = show({ period: 'custom', from: '2028-02-01', to: '2028-03-03' });
+  assert.equal(first.days.length, 31);
+  assert.equal(first.to, '2028-03-02');
+  assert.equal(first.previous, undefined);
+  const second = show(first.next);
+  assert.equal(second.page, 2);
+  assert.equal(second.pages, 2);
+  assert.deepEqual(second.days.map(day => day.date), ['2028-03-03']);
+  assert.equal(second.next, undefined);
+  assert.deepEqual(show(second.previous).days, first.days);
+  assert.throws(() => show({ ...first.next, page: 3 }), /outside/);
+  assert.throws(() => show({ period: 'custom', from: '2028-03-03', to: '2028-03-02' }), /on or after/);
+});

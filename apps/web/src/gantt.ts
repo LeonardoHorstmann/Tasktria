@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { ganttTimeline, QueryGroup, WorkItem } from '@tasktria/core';
+import { workItemButton, type OpenWorkItem } from './work-focus.js';
 
 export function renderGantt(
   list: HTMLElement,
   timeline: ReturnType<typeof ganttTimeline>,
   groups: QueryGroup[] | undefined,
   workspace: WorkItem[],
-  openItem: (item: WorkItem) => void,
+  openItem: OpenWorkItem,
 ) {
   const nodes: HTMLElement[] = [];
   const names = new Map(workspace.map(item => [item.id, item.title]));
@@ -39,10 +40,7 @@ export function renderGantt(
       nodes.push(section);
     }
     const entry = document.createElement('li');
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'gantt-row';
-    button.addEventListener('click', () => openItem(row.item));
+    const button = workItemButton(row.item, 'gantt-row', openItem);
     const identity = document.createElement('span');
     const title = document.createElement('strong');
     title.textContent = row.item.title;

@@ -17,7 +17,9 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Copy it
 
 Use **New category** next to the category filter. Assign it when creating or editing a work item. Open an existing task and select **Promote to project** to make it available as a parent. Open **Custom fields** to create reusable definitions and **Comments** from a saved item. Select a category to rename or remove it, and review the confirmation before removing work.
 
-Set **Start date**, **Deadline**, and **Dependencies** in the item editor. Open **Gantt** to see the current filtered schedule. Use **Filters, sort & group** to refine it and save a view on this device. Install the updated builds on every client before syncing scheduling fields. [Synchronization compatibility](SYNC_PROTOCOL.md#scheduling-fields)
+Set **Start date**, **Deadline**, and **Dependencies** in the item editor. Open **Gantt** to see the current filtered schedule or **Calendar** to browse scheduled work by day, week, month or a custom range. Use **Filters, sort & group** to refine it and save a view on this device. Install the updated builds on every client before syncing scheduling fields. [Synchronization compatibility](SYNC_PROTOCOL.md#scheduling-fields)
+
+Open **Repeat and reminders** to configure an item and **Notifications** to see its alerts. **Show device notifications** requests Android notification permission and schedules the active workspace's reminders. Android can deliver these approximate alarms while the app is closed. Device limits can delay alarms, and a force-stop prevents background delivery until the app is opened again. The app restores the saved schedule after normal device boot. Native delivery still needs a device test. [Android alarm scheduling](https://developer.android.com/develop/background-work/services/alarms)
 
 ## Configure GitHub
 

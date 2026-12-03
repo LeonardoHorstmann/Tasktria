@@ -19,7 +19,9 @@ if (!await access(join(android, 'gradlew')).then(() => true, () => false)) comma
 const main = join(android, 'app/src/main');
 const sourcePackage = join(main, 'java/org/tasktria/preview');
 await mkdir(sourcePackage, { recursive: true });
-for (const filename of ['MainActivity.java', 'TokenVault.java', 'TasktriaCredentialsPlugin.java']) {
+for (const filename of [
+  'MainActivity.java', 'TokenVault.java', 'TasktriaCredentialsPlugin.java', 'TasktriaRemindersPlugin.java', 'ReminderAlarmReceiver.java',
+]) {
   await copyFile(join(native, filename), join(sourcePackage, filename));
 }
 await copyFile(join(native, 'AndroidManifest.xml'), join(main, 'AndroidManifest.xml'));

@@ -38,7 +38,7 @@ The planned feature set includes:
 - **Reusable custom fields:** define typed fields once and optionally attach them to any task or project.
 - **Universal filtering:** filter, sort and group tasks and projects by native or custom fields; save reusable views.
 - **Built-in views:** All, Finishing Soon (all deadlines, next 3 days or next 7 days), Ongoing and Late, globally or by category.
-- **Scheduling:** start dates, deadlines, task and project dependencies, and a Gantt view with the same filters as the work list.
+- **Scheduling:** start dates, deadlines, dependencies, a filtered Gantt view, and a calendar with day, week, month and custom periods.
 - **Automatic synchronization:** publish committed edits to a user-configured GitHub data repository and retrieve changes from other devices.
 - **Offline operation:** persist edits locally, retry synchronization automatically and handle concurrent changes without silently discarding data.
 - **Alerts:** deadline reminders, scheduled alerts and an integrated notification center, with configurable popup notifications on Android and Web.
@@ -71,7 +71,7 @@ tasktria list --where 'importance = high AND estimatedHours <= 1'
 tasktria sync status
 ```
 
-Commands write JSON to stdout. Gantt plots use plain text by default and also support `--json`. Use the returned work-item ID for edits, comments and field assignments. For example, after setting `item_id` to the returned UUID, run the following commands.
+Commands write JSON to stdout. Gantt plots and calendars use plain text by default and also support `--json`. Use the returned work-item ID for edits, comments and field assignments. For example, after setting `item_id` to the returned UUID, run the following commands.
 
 ```sh
 tasktria edit "$item_id" --execution ongoing
@@ -94,6 +94,16 @@ tasktria view run "Waiting for work"
 
 Tasks can depend on tasks or projects. Projects can depend on projects. Each unset project date uses its descendants' earliest start or latest deadline. Open `tasktria show <id>` to see the effective schedule. Dependencies report unfinished predecessors until those items are marked Done. Dates and execution status remain under your control.
 
+The calendar shows work during its effective start-to-deadline span. A single date is shown on that day. Weeks begin on Monday. Custom dates are inclusive and longer ranges can be browsed with `--page`.
+
+```sh
+tasktria calendar --period day
+tasktria calendar --period week --date 2028-02-29 --category Research
+tasktria calendar --period month --where 'overall = open'
+tasktria calendar --from 2028-02-29 --to 2028-03-15
+tasktria view save "Review week" --calendar --period week --where 'overall = open'
+```
+
 Local storage defaults to `$XDG_DATA_HOME/tasktria` or `~/.local/share/tasktria`. Use `--data-dir` or `TASKTRIA_DATA_DIR` to select another private directory outside the source checkout. The CLI works offline. An optional GitHub connection uses a device-local token and a dedicated data branch. Setup, conflict commands and live test requirements are described in the [synchronization guide](docs/SYNC_PROTOCOL.md).
 
 ```sh
@@ -106,6 +116,21 @@ pnpm test:browser webkit  # WebKitGTK 4.1, GTK 3, Python GObject bindings and a 
 
 The tests create synthetic data in memory or in temporary directories. The Node suite uses Git for the local synchronization test. The browser suite starts a loopback server and an isolated browser profile. Both engines run the same checks, including an edit from each platform to the same work item. Set `PYTHON_BIN` to the interpreter with the GObject bindings for the offscreen WebKitGTK test.
 
+## Recurrence and reminders
+
+Set a deadline and a repeat frequency to make work recur on completion. Tasktria keeps the work item's ID, moves its dates forward by one occurrence and records the last completed deadline. Monthly and yearly rules use the original day of the month and use the last valid day in shorter months.
+
+```sh
+tasktria edit "$item_id" --deadline 2028-01-31 --repeat monthly --repeat-every 1 \
+  --remind-days 1 --remind-time 09:00 --remind-zone America/Sao_Paulo
+tasktria edit "$item_id" --alert-at 2028-01-28T10:00:00-03:00
+tasktria notifications
+tasktria notifications --upcoming
+tasktria complete "$item_id" --expect-deadline 2028-01-31
+```
+
+In Web and Android, open **Repeat and reminders** in the editor, then use **Complete occurrence** to advance repeating work. The **Notifications** center lists due and upcoming alerts for open work. Dismissals and popup preferences stay on the current device and workspace. Use **Show device notifications** to opt in. Deadline reminders use the configured time zone and one-time alerts use the entered device time. The Linux CLI lists notifications on demand. Web delivery is checked while Tasktria is open. Android schedules approximate system alarms for the active workspace. [Scheduling details and limitations](docs/DECISIONS.md#recurrence-and-reminders)
+
 ## Run the Web workspace
 
 From the checkout, run `pnpm web` and open [Tasktria on localhost](http://127.0.0.1:4173/). If the local build already exists, `node apps/web/serve.mjs` starts it directly.
@@ -114,7 +139,13 @@ Create or edit work in the local workspace. Use **New category** next to the cat
 
 In Web and Android, edit **Start date**, **Deadline**, and **Dependencies** on an item. Select **Gantt** to plot the current view. **Filters, sort & group** applies native and custom-field conditions to either layout. Save the current configuration by name to reopen it later. Saved views stay in the local workspace on each client. Update all clients before syncing the first item with a start date or dependencies. [Synchronization compatibility](docs/SYNC_PROTOCOL.md#scheduling-fields)
 
-Open the app once while the server is available to cache its files. In browsers that offer installation, use the browser menu to install Tasktria. Later, the same address can reopen the cached app and its browser workspace even while the server is unavailable. When **Reload to update** appears, finish any open editor and select it to load the replacement build. Use **Review conflicts** to compare competing values and choose the result to sync.
+Select **Calendar** and choose **Day**, **Week**, **Month**, or **Custom range**. Use **Previous**, **Today**, or **Next** to navigate, or choose dates and select **Show dates**. The calendar follows the active filters, and selecting a work item opens its editor.
+
+Open the app once while the server is available and wait for **Ready to open offline**. Use **Install Tasktria** when the browser offers it, or use your browser's installation menu. The same address reopens the cached app and its workspace when the server is unavailable. When **Reload to update** appears, finish any open editor and select it to load the replacement build and return to your current view. Use **Review conflicts** to review competing values and choose the result to sync.
+
+### Host the Web app
+
+Run `pnpm build:web` and publish the contents of `apps/web/dist/` to an HTTPS static site such as GitHub Pages. Serve the directory at the site root or a subdirectory URL that ends in a slash. Publish the entire build together, including `sw.js`, the manifest, the branding files and the modules. Serve `sw.js` with revalidation so clients can find new builds. Workspace data stays in the browser. Use the same origin to retain an existing browser workspace. Browsers that implement installation use the manifest and rendered icons. ImageMagick produces the PNG launcher icons at build time.
 
 
 To remove a task, leaf project or unused category, use its **Remove** action and review the confirmation. Move project children, clear dependency references or reassign items in the category as needed. Removing a work item also removes the comments shown in its confirmation. The CLI equivalents are `tasktria remove <id> --confirm` and `tasktria category remove <name-or-id> --confirm`.

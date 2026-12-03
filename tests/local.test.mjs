@@ -149,6 +149,41 @@ test('CLI edits schedules and reopens a saved filtered Gantt without adding sync
   await cli(directory, 'remove', blocker.id, '--confirm');
 });
 
+test('CLI calendar respects filters and restores a saved custom range', async t => {
+  const directory = temporary(t);
+  const start = await cli(directory, 'add', 'Review', '--start-date', '2028-02-29', '--deadline', '2028-03-02', '--execution', 'ongoing');
+  await cli(directory, 'add', 'Draft', '--deadline', '2028-03-01');
+  const { stdout } = await run(join(root, 'bin/tasktria'),
+    ['--data-dir', directory, 'calendar', '--period', 'day', '--date', '2028-02-29'], { cwd: tmpdir() });
+  assert.match(stdout, /Tue 2028-02-29\n {2}Review \(task · starts\)/);
+  const week = await cli(directory, 'calendar', '--period', 'week', '--date', '2028-03-02', '--base', 'ongoing', '--json');
+  assert.equal(week.count, 1);
+  assert.equal(week.from, '2028-02-28');
+  const saved = await cli(directory, 'view', 'save', 'Review schedule', '--calendar',
+    '--from', '2028-02-29', '--to', '2028-03-03', '--where', 'execution = ongoing');
+  const opened = await cli(directory, 'view', 'run', saved.name, '--json');
+  assert.deepEqual(opened.days.flatMap(day => day.entries.map(entry => entry.item.id)), [start.id, start.id, start.id]);
+  assert.equal(opened.days.length, 4);
+  assert.equal((await cli(directory, 'sync', 'status')).pending, 2);
+  await assert.rejects(cli(directory, 'calendar', '--from', '2028-02-29', '--to', '2028-03-02', '--page', '2', '--json'), /outside/);
+});
+
+test('CLI advances recurring work and persists notification dismissal without a sync edit', async t => {
+  const directory = temporary(t);
+  const item = await cli(directory, 'add', 'Inventory', '--deadline', '2028-01-31', '--repeat', 'monthly',
+    '--remind-days', '1', '--remind-time', '09:00', '--remind-zone', 'UTC', '--alert-at', '2000-01-01T12:00:00Z');
+  const plan = await cli(directory, 'notifications', '--upcoming');
+  assert.deepEqual(plan.map(entry => entry.kind), ['scheduled', 'deadline']);
+  assert.equal(plan[1].at, '2028-01-30T09:00:00.000Z');
+  await cli(directory, 'notifications', 'dismiss', plan[0].id);
+  assert.deepEqual((await cli(directory, 'notifications', '--upcoming')).map(entry => entry.id), [plan[1].id]);
+  assert.equal((await cli(directory, 'sync', 'status')).pending, 1);
+  const next = await cli(directory, 'complete', item.id, '--expect-deadline', '2028-01-31');
+  assert.equal(next.deadline, '2028-02-29');
+  await assert.rejects(cli(directory, 'complete', item.id, '--expect-deadline', '2028-01-31'), /deadline changed/);
+  assert.equal((await cli(directory, 'notifications', '--upcoming'))[0].at, '2028-02-28T09:00:00.000Z');
+});
+
 test('CLI help works without storage and from a different working directory', async t => {
   const directory = join(temporary(t), 'absent');
   const { stdout } = await run(join(root, 'bin/tasktria'), ['--data-dir', directory, '--help'], { cwd: tmpdir() });

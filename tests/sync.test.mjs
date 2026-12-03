@@ -1,7 +1,7 @@
 // Synthetic transport with atomic revision and receipt updates. All data stays in memory.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyState, removeItem, resolveConflict, SyncSession, synchronizeOnce } from '../packages/core/dist/index.js';
+import { completeWork, emptyState, removeItem, resolveConflict, SyncSession, synchronizeOnce } from '../packages/core/dist/index.js';
 import { SqliteStore } from '../packages/local-node/dist/index.js';
 import { id, item } from './fixtures.mjs';
 
@@ -31,6 +31,26 @@ function remote() {
 
 const create = (store, n) => store.commit(() => ({ entity: 'item', value: item(n) }));
 const rename = (store, title) => store.commit(state => ({ entity: 'item', value: { ...state.items[0], title } }));
+
+test('two offline completions of the same occurrence advance the shared work item once', async t => {
+  const a = device(t), b = device(t), shared = remote();
+  await a.commit(() => ({ entity: 'item', value: item(1, {
+    deadline: '2028-01-31', startDate: '2028-01-29', alertAt: '2028-01-30T09:00:00Z',
+    repeat: { frequency: 'monthly', interval: 1, anchorDay: 31 },
+  }) }));
+  await synchronizeOnce(a, shared);
+  await synchronizeOnce(b, shared);
+  const complete = store => store.commit(state => ({ entity: 'item', value: completeWork(state.items[0]) }));
+  const first = await complete(a);
+  const second = await complete(b);
+  assert.equal((await synchronizeOnce(a, shared)).kind, 'current');
+  assert.equal((await synchronizeOnce(b, shared)).kind, 'current');
+  const incoming = await shared.pull();
+  assert.equal(incoming.state.items[0].deadline, '2028-02-29');
+  assert.equal(incoming.state.items[0].repeat.lastCompletedDeadline, '2028-01-31');
+  assert.equal(incoming.state.items[0].alertAt, undefined);
+  assert.ok(incoming.receipts.includes(first.id) && incoming.receipts.includes(second.id));
+});
 
 const patchItem = (store, number, patch) => store.commit(state => ({
   entity: 'item', value: { ...state.items.find(row => row.id === id(number)), ...patch },

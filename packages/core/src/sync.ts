@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { itemSchema, operationSchema, sameDependencies, validateState, type Change, type FieldValue, type Operation, type RecordChange, type State } from './model.js';
+import { itemSchema, operationSchema, sameDependencies, validateState, type Change, type FieldValue, type Operation, type RecordChange, type State, type WorkItem } from './model.js';
 import { type ConflictReview, type Side } from './review.js';
 import { applyChange, previousChange } from './storage.js';
 
@@ -27,7 +27,7 @@ function canonical(value: unknown) {
   });
 }
 
-type Property = FieldValue | undefined | readonly string[];
+type Property = FieldValue | undefined | object;
 type Properties = Record<string, Property>;
 
 function equalProperty(a: Property, b: Property) {
@@ -35,7 +35,7 @@ function equalProperty(a: Property, b: Property) {
   if (Array.isArray(a) || Array.isArray(b)) {
     return (Array.isArray(a) || a === undefined) && (Array.isArray(b) || b === undefined) && sameDependencies(a, b);
   }
-  return false;
+  return a !== null && b !== null && typeof a === 'object' && typeof b === 'object' && canonical(a) === canonical(b);
 }
 
 function mergeProperties(base: Properties, local: Properties, remote: Properties, side?: Side, prefix = ''): Properties {
@@ -53,6 +53,29 @@ function mergeProperties(base: Properties, local: Properties, remote: Properties
   return merged;
 }
 
+function nativeProperties(item: Omit<WorkItem, 'customFields'>, groupsDates: boolean): Properties {
+  if (!groupsDates) return item;
+  const { startDate, deadline, repeat, ...properties } = item;
+  return {
+    ...properties,
+    recurringSchedule: { ...(startDate && { startDate }), ...(deadline && { deadline }), ...(repeat && { repeat }) },
+  };
+}
+
+export function mergeWorkItemChanges(previous: WorkItem, edited: WorkItem, incoming: WorkItem, side?: Side): WorkItem {
+  const { customFields: baseFields, ...base } = previous;
+  const { customFields: localFields, ...local } = edited;
+  const { customFields: remoteFields, ...remote } = incoming;
+  const groupsDates = !!(base.repeat || local.repeat || remote.repeat);
+  const { recurringSchedule, ...merged } = mergeProperties(
+    nativeProperties(base, groupsDates), nativeProperties(local, groupsDates), nativeProperties(remote, groupsDates), side,
+  );
+  return itemSchema.parse({
+    ...merged, ...(recurringSchedule as Pick<WorkItem, 'startDate' | 'deadline' | 'repeat'> | undefined),
+    customFields: mergeProperties(baseFields, localFields, remoteFields, side, 'custom.'),
+  });
+}
+
 function reconcile(op: Operation, remote: RecordChange | null, side?: Side): Change | null {
   if ((op.change.entity === 'remove-item' || op.change.entity === 'remove-category') && remote === null) {
     return op.change;
@@ -63,13 +86,7 @@ function reconcile(op: Operation, remote: RecordChange | null, side?: Side): Cha
     if (side) return side === 'local' ? op.change : remote;
     throw new Error('Entity changed since the local edit');
   }
-  const { customFields: baseFields, ...base } = op.previous.value;
-  const { customFields: localFields, ...local } = op.change.value;
-  const { customFields: remoteFields, ...theirs } = remote.value;
-  return { entity: 'item', value: itemSchema.parse({
-    ...mergeProperties(base, local, theirs, side),
-    customFields: mergeProperties(baseFields, localFields, remoteFields, side, 'custom.'),
-  }) };
+  return { entity: 'item', value: mergeWorkItemChanges(op.previous.value, op.change.value, remote.value, side) };
 }
 
 function preview(op: Operation, incoming: RecordChange | null, state: State, side: Side) {

@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
-  builtInViews, createWorkItem, executeView, executions, fieldSchema, fieldTypes, importances, itemSchema, overallStatuses, queryFields,
-  removeItem, resolveConflict, sameDependencies, SyncSession, workSchedules, type ConflictReview, type Removal, type SavedView, type Side,
-  type State, type SyncResult, type ViewPreset, type WorkItem, type WorkSchedule,
+  builtInViews, calendarSettingsSchema, completeWork, createWorkItem, executeView, executions, fieldSchema, fieldTypes, importances,
+  itemSchema, mergeWorkItemChanges, overallStatuses, queryFields, removeItem, resolveConflict, SyncSession, viewPresetSchema, workSchedules,
+  type ConflictReview, type Removal, type SavedView, type Side,
+  type Calendar, type CalendarSettings, type State, type SyncResult, type ViewPreset, type WorkItem, type WorkSchedule,
 } from '@tasktria/core';
 import { discoverGitHubTarget, GitHubTransport, gitHubTargetSchema, type GitHubTarget } from '@tasktria/github';
 import { IndexedDbStore } from '@tasktria/local-web';
 import { renderConflicts } from './conflicts.js';
 import { renderComments } from './comments.js';
-import { ItemFields, mergeItemFields } from './item-fields.js';
+import { ItemFields } from './item-fields.js';
+import { ReminderFields } from './reminder-fields.js';
+import { NotificationCenter } from './notification-center.js';
 import { renderGantt } from './gantt.js';
+import { renderCalendar, renderWeekdays } from './calendar.js';
 import { canRememberToken, isAndroid, recoverToken, rememberToken, removeToken } from './credentials.js';
+import { restoreWorkFocus, workItemButton } from './work-focus.js';
+import { prepareWebApp } from './web-app.js';
 
 function element<T extends HTMLElement>(selector: string): T {
   const match = document.querySelector<T>(selector);
@@ -37,8 +43,23 @@ const removeView = element<HTMLButtonElement>('#remove-view');
 const viewName = element<HTMLInputElement>('#view-name');
 const viewError = element('#view-error');
 const items = element('#items');
+const resultsError = element('#results-error');
+const resultsStatus = element('#results-status');
 const listHeading = element('#list-heading');
+const showList = element('#show-list');
 const toggleGantt = element('#toggle-gantt');
+const toggleCalendar = element('#toggle-calendar');
+const calendarControls = element<HTMLFormElement>('#calendar-controls');
+const calendarPeriod = element<HTMLSelectElement>('#calendar-period');
+const calendarDate = element<HTMLInputElement>('#calendar-date');
+const calendarFrom = element<HTMLInputElement>('#calendar-from');
+const calendarTo = element<HTMLInputElement>('#calendar-to');
+const calendarPrev = element<HTMLButtonElement>('#calendar-prev');
+const calendarNext = element<HTMLButtonElement>('#calendar-next');
+const calendarToday = element<HTMLButtonElement>('#calendar-today');
+const calendarRange = element('#calendar-range');
+const calendarWeekdays = element('#calendar-weekdays');
+renderWeekdays(calendarWeekdays);
 const empty = element('#empty');
 const create = element<HTMLButtonElement>('#create');
 const createCategory = element<HTMLButtonElement>('#create-category');
@@ -52,10 +73,12 @@ const workspaceError = element('#workspace-error');
 const editor = element<HTMLDialogElement>('#editor');
 const itemForm = element<HTMLFormElement>('#item-form');
 const saveItem = element<HTMLButtonElement>('#save-item');
+const completeOccurrence = element<HTMLButtonElement>('#complete-occurrence');
 const promoteItem = element<HTMLButtonElement>('#promote-item');
 const editorError = element('#editor-error');
 const itemFieldSection = element<HTMLDetailsElement>('#item-fields');
 const itemFields = new ItemFields(element('#item-field-list'));
+const reminderFields = new ReminderFields(element('#item-reminders'));
 const dependencySection = element<HTMLDetailsElement>('#item-dependencies');
 const dependencyList = element('#dependency-list');
 const projectSchedule = element('#project-schedule');
@@ -87,14 +110,27 @@ const conflicts = element<HTMLDialogElement>('#conflicts');
 const reviewButton = element<HTMLButtonElement>('#review-conflicts');
 const list = element('#conflict-list');
 const conflictError = element('#conflict-error');
+const notificationsDialog = element<HTMLDialogElement>('#notifications');
+const notificationButton = element<HTMLButtonElement>('#open-notifications');
+const notifications = new NotificationCenter({
+  open: notificationButton, dialog: notificationsDialog, popups: element('#notification-popups'),
+  list: element('#notification-list'), help: element('#notification-help'), error: element('#notification-error'),
+}, id => {
+  const item = state?.items.find(row => row.id === id);
+  if (item) openEditor(item, notificationButton);
+});
 let shownReviews = '';
 const connectionChoice = 'tasktria.web.target.v1';
+const reloadView = 'tasktria.web.reload-view.v1';
 
 let preset: ViewPreset = { view: 'all' };
+let calendarChoice: CalendarSettings = { period: 'month' };
+let displayedCalendar: Calendar | undefined;
 let soonDays: ViewPreset['days'];
 let savedViews: SavedView[] = [];
 let savedViewId = '';
 let base: WorkItem | undefined;
+let editorOpener: HTMLButtonElement | undefined;
 let categoryBase: State['categories'][number] | undefined;
 let commentItemId: string | undefined;
 let removal: { change: Removal; reviewed: WorkItem | State['categories'][number] } | undefined;
@@ -117,11 +153,16 @@ function message(error: unknown) {
 }
 
 function replaceOptions(select: HTMLSelectElement, rows: { id: string; name: string }[], placeholder?: string) {
+  const choices = placeholder === undefined ? rows : [{ id: '', name: placeholder }, ...rows];
+  if (select.options.length === choices.length && choices.every(({ id, name }, index) =>
+    select.options[index]?.value === id && select.options[index]?.text === name)) return;
   const value = select.value;
-  const options = rows.map(row => new Option(row.name, row.id));
-  if (placeholder !== undefined) options.unshift(new Option(placeholder, ''));
-  select.replaceChildren(...options);
+  select.replaceChildren(...choices.map(row => new Option(row.name, row.id)));
   if ([...select.options].some(option => option.value === value)) select.value = value;
+}
+
+function setText(element: HTMLElement, text: string) {
+  if (element.textContent !== text) element.textContent = text;
 }
 
 function titleCase(value: string) {
@@ -147,10 +188,7 @@ function renderFieldDefinitions() {
 
 function renderWorkItem(item: WorkItem, names: Map<string, string>, schedule?: WorkSchedule) {
     const li = document.createElement('li');
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'work-item';
-    button.addEventListener('click', () => openEditor(item));
+    const button = workItemButton(item, 'work-item', openEditor);
     const identity = document.createElement('span');
     const title = document.createElement('strong');
     title.textContent = item.title;
@@ -185,17 +223,32 @@ function render() {
   removeView.disabled = !savedView.value;
   if (fieldEditor.open) renderFieldDefinitions();
   if (commentEditor.open && commentItemId) renderComments(commentList, state, commentItemId);
-  viewError.textContent = '';
+  const focused = document.activeElement;
+  const focusedWork = focused instanceof HTMLElement && items.contains(focused) && focused.dataset.itemId ? focused : undefined;
   const isGantt = preset.layout === 'gantt';
-  listHeading.hidden = isGantt;
+  const isCalendar = preset.layout === 'calendar';
+  listHeading.hidden = isGantt || isCalendar;
+  showList.setAttribute('aria-pressed', String(!isGantt && !isCalendar));
   toggleGantt.setAttribute('aria-pressed', String(isGantt));
+  toggleCalendar.setAttribute('aria-pressed', String(isCalendar));
+  calendarControls.hidden = !isCalendar;
+  calendarWeekdays.hidden = true;
   items.classList.toggle('gantt', isGantt);
-  items.setAttribute('aria-label', isGantt ? 'Gantt schedule' : 'Work items');
+  items.classList.remove('calendar-grid');
+  items.setAttribute('aria-label', isGantt ? 'Gantt schedule' : isCalendar ? 'Calendar' : 'Work items');
+  displayedCalendar = undefined;
   try {
-    const result = executeView(state, preset, dateToday());
+    const today = dateToday();
+    const result = executeView(state, preset, today);
     const names = new Map(state.categories.map(entry => [entry.id, entry.name]));
     const row = (item: WorkItem) => renderWorkItem(item, names, result.schedules.get(item.id));
-    if (result.timeline) {
+    if (result.calendar) {
+      displayedCalendar = result.calendar;
+      const grid = result.calendar.period === 'month' || result.calendar.period === 'week';
+      calendarWeekdays.hidden = !grid;
+      items.classList.toggle('calendar-grid', grid);
+      renderCalendar(items, result.calendar, today, openEditor);
+    } else if (result.timeline) {
       renderGantt(items, result.timeline, result.groups, state.items, openEditor);
     } else if (result.groups) {
       items.replaceChildren(...result.groups.map(group => {
@@ -211,17 +264,55 @@ function render() {
     } else {
       items.replaceChildren(...result.items.map(row));
     }
-    empty.hidden = result.items.length > 0;
-    empty.textContent = state.items.length === 0 ? 'No work items yet. Create your first task or project.' : 'No work items match this view.';
+    const count = result.calendar?.count ?? result.items.length;
+    empty.hidden = count > 0;
+    setText(empty, isCalendar ? 'No scheduled work in this period.' : state.items.length === 0
+      ? 'No work items yet. Create your first task or project.' : 'No work items match this view.');
+    setText(resultsStatus, count ? `${count} ${isCalendar ? 'scheduled ' : ''}item${count === 1 ? '' : 's'}` : '');
+    setText(resultsError, '');
   } catch (error) {
     items.replaceChildren();
     empty.hidden = true;
-    viewError.textContent = message(error);
+    setText(resultsStatus, '');
+    setText(resultsError, message(error));
+  }
+  if (focusedWork) restoreWorkFocus(items, focusedWork);
+  updateCalendarNavigation();
+}
+
+function updateCalendarNavigation() {
+  calendarPrev.disabled = !displayedCalendar?.previous;
+  calendarNext.disabled = !displayedCalendar?.next;
+  if (!displayedCalendar) {
+    setText(calendarRange, '');
+    return;
+  }
+  const { from, to, page, pages } = displayedCalendar;
+  setText(calendarRange, (from === to ? from : from + ' to ' + to) + (pages && pages > 1 ? ` · Page ${page} of ${pages}` : ''));
+}
+
+function showCalendarInputs(settings: CalendarSettings) {
+  calendarPeriod.value = settings.period;
+  const custom = settings.period === 'custom';
+  element('#calendar-date-label').hidden = calendarDate.disabled = custom;
+  element('#calendar-from-label').hidden = calendarFrom.disabled = !custom;
+  element('#calendar-to-label').hidden = calendarTo.disabled = !custom;
+  calendarToday.hidden = custom;
+  if (settings.period === 'custom') {
+    calendarFrom.value = settings.from;
+    calendarTo.value = settings.to;
+  } else {
+    calendarDate.value = settings.date ?? dateToday();
   }
 }
 
 function showPreset(next: ViewPreset, id = '') {
+  viewError.textContent = '';
   preset = next;
+  if (next.layout === 'calendar') {
+    calendarChoice = next.calendar ?? { period: 'month' };
+    showCalendarInputs(calendarChoice);
+  }
   if (next.view === 'soon') soonDays = next.days;
   savedViewId = id;
   for (const button of viewButtons) {
@@ -279,13 +370,14 @@ async function refresh() {
   if (active !== store) return;
   state = next;
   savedViews = views;
+  notifications.use(active, workspaceName(target), next);
   updateConflicts(checkpoint.reviews);
   render();
 }
 
 function showWorkspace() {
   profile.textContent = target ? target.owner + '/' + target.repository + ' · ' + target.branch : 'Local workspace';
-  status.textContent = session ? 'Checking GitHub…' : target ? 'Offline · sign in to sync' : 'Stored in this browser';
+  setText(status, session ? 'Checking GitHub…' : target ? 'Offline · sign in to sync' : 'Stored on this device');
   disconnect.hidden = !session && !(canRememberToken && target);
   disconnect.textContent = canRememberToken ? 'Disconnect and forget token' : 'Disconnect';
 }
@@ -321,9 +413,10 @@ function renderDependencyChoices(items: WorkItem[], current?: WorkItem) {
 formControl(itemForm, 'kind').addEventListener('change', updateDependencyChoices);
 dependencyList.addEventListener('change', updateDependencyChoices);
 
-function openEditor(item?: WorkItem) {
+function openEditor(item?: WorkItem, opener = create) {
   if (!state || busy) return;
   base = item;
+  editorOpener = opener;
   promoteItem.hidden = item?.kind !== 'task';
   openComments.hidden = item === undefined;
   removeItemButton.hidden = item === undefined;
@@ -343,6 +436,8 @@ function openEditor(item?: WorkItem) {
     state.items.filter(row => row.kind === 'project' && row.id !== item?.id).map(row => ({ id: row.id, name: row.title })),
     'No parent');
   const initial = item ?? createWorkItem(crypto.randomUUID(), 'New item');
+  reminderFields.render(initial);
+  completeOccurrence.hidden = !initial.repeat;
   for (const name of [
     'title', 'kind', 'execution', 'overall', 'importance', 'startDate', 'deadline', 'estimatedHours', 'description', 'parentId', 'categoryId',
   ] as const) {
@@ -358,24 +453,33 @@ function openEditor(item?: WorkItem) {
 }
 
 create.addEventListener('click', () => openEditor());
+editor.addEventListener('close', () => {
+  const opener = editorOpener;
+  if (!opener || editor.open) return;
+  editorOpener = undefined;
+  if (opener.dataset.itemId) restoreWorkFocus(items, opener);
+  else opener.focus({ preventScroll: true });
+});
 itemForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (busy || !store) return;
   saveItem.disabled = true;
   promoteItem.disabled = true;
+  completeOccurrence.disabled = true;
   busy = true;
   editorError.textContent = '';
   try {
     const active = store;
     const previous = base;
     const values = new FormData(itemForm);
+    const initial = previous ?? createWorkItem(crypto.randomUUID(), String(values.get('title')));
     const hours = values.get('estimatedHours');
     const startDate = String(values.get('startDate') ?? '');
     const deadline = String(values.get('deadline') ?? '');
     if (startDate && deadline && startDate > deadline) throw new Error('Start date must be on or before the deadline.');
     const dependencies = values.getAll('dependencyIds').map(String);
     const draft = itemSchema.parse({
-      ...(previous ?? createWorkItem(crypto.randomUUID(), String(values.get('title')))),
+      ...initial,
       ...Object.fromEntries(values),
       ...(event.submitter === promoteItem && { kind: 'project' }),
       estimatedHours: hours ? Number(hours) : undefined,
@@ -385,28 +489,18 @@ itemForm.addEventListener('submit', async event => {
       categoryId: values.get('categoryId') || undefined,
       parentId: values.get('parentId') || undefined,
       customFields: itemFields.values(),
+      ...reminderFields.values(initial, deadline || undefined),
     });
     await active.commit(current => {
       if (!previous) return { entity: 'item', value: draft };
       const latest = current.items.find(row => row.id === previous.id);
       if (!latest) throw new Error('This work item is no longer available.');
-      const fields = ['title', 'kind', 'execution', 'overall', 'importance', 'startDate', 'deadline', 'estimatedHours', 'description',
-        'categoryId', 'parentId'] as const;
-      const patch = Object.fromEntries(fields.filter(key => draft[key] !== previous[key]).map(key => {
-        if (latest[key] !== previous[key] && latest[key] !== draft[key]) {
-          throw new Error('This item changed while you were editing. Reopen it to see the latest values.');
-        }
-        return [key, draft[key]];
-      }));
-      let dependencyIds = latest.dependencyIds;
-      if (!sameDependencies(draft.dependencyIds, previous.dependencyIds)) {
-        if (!sameDependencies(latest.dependencyIds, previous.dependencyIds) && !sameDependencies(latest.dependencyIds, draft.dependencyIds)) {
-          throw new Error('Dependencies changed while you were editing. Reopen this item to see the latest dependencies.');
-        }
-        dependencyIds = draft.dependencyIds;
+      const merged = mergeWorkItemChanges(previous, draft, latest);
+      if (event.submitter !== completeOccurrence) return { entity: 'item', value: merged };
+      if (!merged.repeat || latest.deadline !== previous.deadline || JSON.stringify(latest.repeat) !== JSON.stringify(previous.repeat)) {
+        throw new Error('The recurrence changed. Review the current occurrence before completing it.');
       }
-      const customFields = mergeItemFields(previous.customFields, draft.customFields, latest.customFields);
-      return { entity: 'item', value: itemSchema.parse({ ...latest, ...patch, dependencyIds, customFields }) };
+      return { entity: 'item', value: completeWork(merged) };
     });
     session?.wake();
     editor.close();
@@ -417,6 +511,7 @@ itemForm.addEventListener('submit', async event => {
     busy = false;
     saveItem.disabled = false;
     promoteItem.disabled = false;
+    completeOccurrence.disabled = false;
   }
 });
 
@@ -562,7 +657,42 @@ for (const button of viewButtons) {
 }
 category.addEventListener('change', () => showPreset({ ...preset, categoryId: category.value || undefined }));
 days.addEventListener('change', () => showPreset({ ...preset, days: days.value === '3' ? 3 : days.value === '7' ? 7 : undefined }));
-toggleGantt.addEventListener('click', () => showPreset({ ...preset, layout: preset.layout === 'gantt' ? undefined : 'gantt' }));
+showList.addEventListener('click', () => showPreset({ ...preset, layout: undefined, calendar: undefined }));
+toggleGantt.addEventListener('click', () => showPreset({ ...preset, calendar: undefined, layout: preset.layout === 'gantt' ? undefined : 'gantt' }));
+toggleCalendar.addEventListener('click', () => {
+  if (preset.layout === 'calendar') showPreset({ ...preset, layout: undefined, calendar: undefined });
+  else showPreset({ ...preset, layout: 'calendar', calendar: calendarChoice });
+});
+
+function openCalendar(settings: CalendarSettings) {
+  showPreset({ ...preset, layout: 'calendar', calendar: settings });
+}
+
+calendarPeriod.addEventListener('change', () => {
+  const period = calendarPeriod.value;
+  const date = calendarChoice.period === 'custom' ? calendarChoice.from : calendarChoice.date;
+  if (period === 'custom') {
+    const today = dateToday();
+    openCalendar({ period, from: displayedCalendar?.from ?? today, to: displayedCalendar?.to ?? today });
+  } else if (period === 'day' || period === 'week' || period === 'month') {
+    openCalendar({ period, date });
+  }
+});
+calendarControls.addEventListener('submit', event => {
+  event.preventDefault();
+  const period = calendarPeriod.value;
+  const settings = calendarSettingsSchema.safeParse(period === 'custom'
+    ? { period, from: calendarFrom.value, to: calendarTo.value }
+    : { period, date: calendarDate.value });
+  if (settings.success) openCalendar(settings.data);
+  else viewError.textContent = period === 'custom' && calendarFrom.value > calendarTo.value
+    ? 'The calendar end date must be on or after its start date.' : 'Enter valid calendar dates.';
+});
+calendarPrev.addEventListener('click', () => { if (displayedCalendar?.previous) openCalendar(displayedCalendar.previous); });
+calendarNext.addEventListener('click', () => { if (displayedCalendar?.next) openCalendar(displayedCalendar.next); });
+calendarToday.addEventListener('click', () => {
+  if (calendarChoice.period !== 'custom') openCalendar({ period: calendarChoice.period });
+});
 
 element('#filter-add').addEventListener('click', () => {
   if (!state) return;
@@ -600,7 +730,7 @@ element('#view-filters').addEventListener('submit', event => {
   }
 });
 element('#clear-view').addEventListener('click', () => {
-  showPreset({ view: preset.view, days: preset.days, categoryId: category.value || undefined, layout: preset.layout });
+  showPreset({ view: preset.view, days: preset.days, categoryId: category.value || undefined, layout: preset.layout, calendar: preset.calendar });
   filterField.value = '';
   filterValue.value = '';
 });
@@ -646,7 +776,7 @@ removeView.addEventListener('click', async () => {
   }
 });
 
-for (const dialog of [settings, editor, categoryEditor, fieldEditor, commentEditor, removalEditor, conflicts]) {
+for (const dialog of [settings, editor, categoryEditor, fieldEditor, commentEditor, removalEditor, conflicts, notificationsDialog]) {
   dialog.querySelector('[data-close]')?.addEventListener('click', () => { if (!busy) dialog.close(); });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 }
@@ -660,7 +790,7 @@ function startSession(active: IndexedDbStore, transport: GitHubTransport) {
     const labels: Record<SyncResult['kind'], string> = {
       current: 'Synced with GitHub', conflict: 'Sync conflict · local edits kept', retry: 'Retrying synchronization…',
     };
-    status.textContent = result.kind === 'offline' ? 'Sync paused · local edits kept' : labels[result.kind];
+    setText(status, result.kind === 'offline' ? 'Sync paused · local edits kept' : labels[result.kind]);
     void refresh().catch(error => { workspaceError.textContent = message(error); });
   }, { pollConflicts: true });
 }
@@ -680,9 +810,12 @@ async function stopSession() {
   await current?.close();
 }
 
-async function switchWorkspace(nextTarget?: GitHubTarget) {
-  const name = nextTarget ? 'tasktria-github:' + nextTarget.repositoryId + ':' + nextTarget.branch : 'tasktria-web-local';
-  const next = await IndexedDbStore.open(name);
+function workspaceName(workspace?: GitHubTarget) {
+  return workspace ? 'tasktria-github:' + workspace.repositoryId + ':' + workspace.branch : 'tasktria-web-local';
+}
+
+async function switchWorkspace(nextTarget?: GitHubTarget, rememberChoice = true) {
+  const next = await IndexedDbStore.open(workspaceName(nextTarget));
   let snapshot: State;
   let reviews: ConflictReview[];
   let views: SavedView[];
@@ -691,8 +824,10 @@ async function switchWorkspace(nextTarget?: GitHubTarget) {
     snapshot = loaded;
     reviews = checkpoint.reviews;
     views = saved;
-    if (nextTarget) localStorage.setItem(connectionChoice, JSON.stringify(nextTarget));
-    else localStorage.removeItem(connectionChoice);
+    if (rememberChoice) {
+      if (nextTarget) localStorage.setItem(connectionChoice, JSON.stringify(nextTarget));
+      else localStorage.removeItem(connectionChoice);
+    }
   } catch (error) {
     next.close();
     throw error;
@@ -700,10 +835,15 @@ async function switchWorkspace(nextTarget?: GitHubTarget) {
   await stopSession();
   store?.close();
   store = next;
+  create.disabled = false;
+  createCategory.disabled = false;
+  manageFields.disabled = false;
   target = nextTarget;
   state = snapshot;
   savedViews = views;
+  notifications.use(next, workspaceName(nextTarget), snapshot);
   soonDays = undefined;
+  calendarChoice = { period: 'month' };
   viewName.value = '';
   filterField.value = '';
   filterValue.value = '';
@@ -714,7 +854,7 @@ async function switchWorkspace(nextTarget?: GitHubTarget) {
 }
 
 settingsButton.addEventListener('click', () => {
-  if (busy || !store) return;
+  if (busy) return;
   settingsError.textContent = '';
   formControl(syncForm, 'repository').value = target ? target.owner + '/' + target.repository : '';
   formControl(syncForm, 'branch').value = target?.branch ?? 'tasktria-data';
@@ -788,30 +928,50 @@ for (const [id, change] of [
 window.addEventListener('online', () => session?.wake());
 window.addEventListener('focus', () => { if (!busy) void refresh().catch(error => { workspaceError.textContent = message(error); }); });
 
-if (!isAndroid && 'serviceWorker' in navigator) {
-  const worker = navigator.serviceWorker;
-  const update = element<HTMLButtonElement>('#update-app');
-  let controller = worker.controller;
-  worker.addEventListener('controllerchange', () => {
-    const next = worker.controller;
-    if (controller && next && next !== controller) update.hidden = false;
-    controller = next;
+if (!isAndroid) {
+  prepareWebApp({
+    install: element('#install-app'), update: element('#update-app'), status: element('#app-status'),
+  }, () => {
+    if (busy || [editor, categoryEditor, fieldEditor, commentEditor, removalEditor, conflicts, settings, notificationsDialog]
+      .some(dialog => dialog.open)) return false;
+    try {
+      sessionStorage.setItem(reloadView, JSON.stringify({ workspace: workspaceName(target), preset, savedViewId }));
+    } catch {
+      // Apply the app update even when temporary browser storage is unavailable.
+    }
+    return true;
   });
-  update.addEventListener('click', () => {
-    if (!busy && ![editor, categoryEditor, fieldEditor, commentEditor, removalEditor, conflicts, settings].some(dialog => dialog.open)) window.location.reload();
-  });
+}
 
-  void worker.register(new URL('../sw.js', import.meta.url), { updateViaCache: 'none' }).then(registration => {
-    window.addEventListener('focus', () => { void registration.update().catch(() => undefined); });
-  }).catch(() => { /* IndexedDB remains available when the browser cannot cache the app. */ });
+function restoreViewAfterUpdate(snapshot: State) {
+  try {
+    const serialized = sessionStorage.getItem(reloadView);
+    if (!serialized) return;
+    sessionStorage.removeItem(reloadView);
+    const saved = JSON.parse(serialized) as { workspace?: unknown; preset?: unknown; savedViewId?: unknown } | null;
+    if (saved?.workspace !== workspaceName(target)) return;
+    const next = viewPresetSchema.safeParse(saved.preset);
+    if (!next.success) return;
+    executeView(snapshot, next.data, dateToday());
+    const id = savedViews.find(view => view.id === saved.savedViewId)?.id;
+    showPreset(next.data, id);
+  } catch {
+    // The standard view remains usable if the previous view is unavailable.
+  }
 }
 
 try {
-  const remembered = localStorage.getItem(connectionChoice);
-  await switchWorkspace(remembered ? gitHubTargetSchema.parse(JSON.parse(remembered)) : undefined);
-  create.disabled = false;
-  createCategory.disabled = false;
-  manageFields.disabled = false;
+  let remembered: GitHubTarget | undefined;
+  let preferenceWarning = '';
+  try {
+    const serialized = localStorage.getItem(connectionChoice);
+    if (serialized) remembered = gitHubTargetSchema.parse(JSON.parse(serialized));
+  } catch {
+    preferenceWarning = 'The previous workspace selection could not be read. Use GitHub settings to reconnect.';
+  }
+  await switchWorkspace(remembered, false);
+  if (state) restoreViewAfterUpdate(state);
+  if (preferenceWarning) workspaceError.textContent = preferenceWarning;
   const active = store;
   const savedTarget = target;
   if (active && savedTarget && canRememberToken) {

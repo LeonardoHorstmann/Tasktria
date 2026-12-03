@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-const scope = globalThis.registration.scope;
-const prefix = 'tasktria-shell:' + scope + ':';
+const scope = new globalThis.URL(globalThis.registration.scope);
+const prefix = 'tasktria-shell:' + scope.href + ':';
 const cacheName = prefix + '__BUILD_REVISION__';
 const assets = new Set(/* ASSET_LIST */ [].map(path => new globalThis.URL(path, scope).href));
-const start = new globalThis.URL('./index.html', scope).href;
+const start = new globalThis.URL('./index.html', scope);
 
 globalThis.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await globalThis.caches.open(cacheName);
-    await cache.addAll([...assets].map(url => new globalThis.Request(url, { cache: 'reload', credentials: 'omit' })));
+    try {
+      await cache.addAll([...assets].map(url => new globalThis.Request(url, { cache: 'reload', credentials: 'omit' })));
+    } catch (error) {
+      await globalThis.caches.delete(cacheName);
+      throw error;
+    }
     // Switch only after the whole build is available. Open pages decide when to reload.
     await globalThis.skipWaiting();
   })());
@@ -27,12 +32,21 @@ globalThis.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET' || request.headers.has('Authorization')) return;
   const url = new globalThis.URL(request.url);
-  const appRoot = new globalThis.URL(scope);
-  const inScope = url.origin === appRoot.origin && url.pathname.startsWith(appRoot.pathname);
+  const inScope = url.origin === scope.origin && url.pathname.startsWith(scope.pathname);
   if (!inScope) return;
-  if (request.mode === 'navigate' && !url.search && (url.href === scope || url.href === start)) {
-    event.respondWith(globalThis.caches.open(cacheName).then(async cache => (await cache.match(start)) ?? globalThis.fetch(request)));
+  if (request.mode === 'navigate' && (url.pathname === scope.pathname || url.pathname === start.pathname)) {
+    event.respondWith(globalThis.caches.open(cacheName).then(async cache => (await cache.match(start.href)) ?? globalThis.fetch(request)));
   } else if (assets.has(url.href)) {
     event.respondWith(globalThis.caches.open(cacheName).then(async cache => (await cache.match(request)) ?? globalThis.fetch(request)));
   }
+});
+
+globalThis.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const tabs = await globalThis.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const open = tabs.find(tab => tab.url.startsWith(scope.href));
+    if (open) await open.focus();
+    else await globalThis.clients.openWindow(scope.href);
+  })());
 });

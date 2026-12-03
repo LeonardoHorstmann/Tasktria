@@ -71,18 +71,3 @@ export class ItemFields {
     return values;
   }
 }
-
-/** Apply only associations the editor changed, leaving newer independent fields in place. */
-export function mergeItemFields(previous: Values, draft: Values, latest: Values): Values {
-  const merged = { ...latest };
-  for (const id of new Set([...Object.keys(previous), ...Object.keys(draft)])) {
-    const value = draft[id];
-    if (value === previous[id]) continue;
-    if (latest[id] !== previous[id] && latest[id] !== value) {
-      throw new Error('A custom field changed while you were editing. Reopen the item to see the latest values.');
-    }
-    if (value === undefined) delete merged[id];
-    else merged[id] = value;
-  }
-  return merged;
-}
