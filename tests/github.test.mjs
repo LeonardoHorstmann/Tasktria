@@ -29,11 +29,14 @@ function provider(options = {}) {
     const method = request.method;
     const body = request.body ? JSON.parse(request.body) : undefined;
     history.push({ method, path, query: parsed.search, body });
+    if (options.limitStatus) return Response.json({ message: options.limitMessage ?? 'Slow down' }, {
+      status: options.limitStatus, headers: options.limitHeaders,
+    });
     if (method === 'GET' && path === '') {
       return Response.json({ id: options.repositoryId ?? 123, full_name: 'example/tasktria-data', private: !options.public });
     }
     if (method === 'GET' && path === '/git/ref/heads/tasktria-data') {
-      return Response.json({ ref: options.unexpectedBranch ?? ref, object: { sha: head, type: 'commit' } });
+      return Response.json({ ref: options.unexpectedBranch ?? ref, object: { sha: options.head ?? head, type: 'commit' } });
     }
     if (method === 'GET' && path === '/contents/tasktria-state.json') {
       assert.equal(request.headers.Accept, 'application/vnd.github.raw+json');
@@ -41,7 +44,13 @@ function provider(options = {}) {
       if (options.malformed) return new Response(options.malformed);
       const revision = parsed.searchParams.get('ref');
       assert.ok(snapshots.has(revision), 'Read must pin a commit');
-      return Response.json(snapshots.get(revision));
+      const snapshot = snapshots.get(revision);
+      return Response.json(options.missingReceipts && revision === next ? { ...snapshot, receipts: [] } : snapshot);
+    }
+    if (method === 'GET' && path.startsWith('/compare/')) {
+      const [before] = path.slice('/compare/'.length).split('...');
+      assert.equal(parsed.search, '?per_page=1&page=2');
+      return Response.json({ status: options.historyStatus ?? 'ahead', behind_by: 0, merge_base_commit: { sha: before } });
     }
     if (method === 'GET' && path === '/git/commits/' + base) {
       return Response.json({ sha: base, tree: { sha: tree } });
@@ -79,9 +88,50 @@ test('GitHub publication preserves prior receipts and writes one fast-forward co
   const snapshot = await transport.pull();
   assert.deepEqual(snapshot, { revision: base, state: emptyState(), receipts: [id(2)] });
   const state = { ...emptyState(), items: [item(1)] };
-  assert.equal(await transport.push(base, state, [id(3)]), 'accepted');
+  assert.deepEqual(await transport.push(base, state, [id(3)]), { revision: next });
   assert.deepEqual(await transport.pull(), { revision: next, state, receipts: [id(2), id(3)] });
   assert.equal(history.filter(request => request.method === 'PATCH').length, 1);
+});
+
+test('GitHub rate limits respect retry headers, quota reset and headerless secondary limits', async t => {
+  const now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  for (const [options, wait] of [
+    [{ limitStatus: 429, limitHeaders: { 'Retry-After': '90' } }, 90_000],
+    [{ limitStatus: 403, limitHeaders: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(now / 1000 + 180) } }, 180_000],
+    [{ limitStatus: 403, limitMessage: 'You exceeded a secondary rate limit.' }, 60_000],
+  ]) {
+    await assert.rejects(provider(options).transport.pull(), error =>
+      error.reason === 'rate-limit' && error.retryAt === now + wait);
+  }
+  await assert.rejects(provider({ limitStatus: 403 }).transport.pull(), error => error.reason === 'access' && !error.retryAt);
+});
+
+test('GitHub defers reconciliation after a rewind or missing receipts without replacing local work', async t => {
+  for (const rewritten of [true, false]) {
+    const options = { loseResponse: !rewritten };
+    const { transport, history } = provider(options);
+    const local = new SqliteStore(':memory:');
+    t.after(() => local.close());
+    assert.equal((await synchronizeOnce(local, transport)).kind, 'current');
+    const edit = await local.commit(() => ({ entity: 'item', value: item(1) }));
+    if (rewritten) {
+      assert.equal((await synchronizeOnce(local, transport)).kind, 'current');
+      assert.equal((await local.checkpoint()).progress.revision, next);
+      options.head = base;
+      options.historyStatus = 'behind';
+    } else {
+      await assert.rejects(synchronizeOnce(local, transport), /Connection lost/);
+      options.missingReceipts = true;
+    }
+
+    const result = await synchronizeOnce(local, transport);
+    assert.equal(result.kind, 'deferred');
+    assert.equal(result.reason, 'history');
+    assert.deepEqual((await local.read()).items, [item(1)]);
+    assert.deepEqual(await local.pending(), rewritten ? [] : [edit]);
+    assert.equal(history.filter(request => request.method === 'PATCH').length, 1);
+  }
 });
 
 test('GitHub refuses a public or substituted repository before accessing its branch or sending payloads', async () => {

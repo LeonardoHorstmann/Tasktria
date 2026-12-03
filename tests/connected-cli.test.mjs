@@ -85,6 +85,23 @@ test('network failure, missing credentials and offline mode preserve edits until
   assert.equal(mock.read().receipts.length, 3);
 });
 
+test('rate-limited CLI invocations keep editing and preserve the retry window across processes', async t => {
+  const mock = fixture(t);
+  await mock.connect('a');
+  mock.write({ ...mock.read(), rateLimit: true });
+  const first = await mock.run('a', ['add', 'During the rate limit']);
+  assert.match(first.stderr, /asked Tasktria to wait/);
+  const status = await mock.status('a');
+  assert.equal(status.pending, 1);
+  assert.ok(Date.parse(status.retryAt) > Date.now());
+  assert.equal(status.revision, mock.read().head);
+  mock.write({ ...mock.read(), rateLimit: false, unavailable: true });
+  const next = await mock.run('a', ['add', 'Still queued']);
+  assert.match(next.stderr, /asked Tasktria to wait/);
+  assert.equal((await mock.status('a')).pending, 2);
+  assert.deepEqual(mock.read().receipts, []);
+});
+
 test('sync watcher publishes queued work and exits cleanly on SIGTERM', { timeout: 10000 }, async t => {
   const mock = fixture(t);
   await mock.connect('watch');

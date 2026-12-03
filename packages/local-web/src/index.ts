@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
-  emptyNotifications, emptyState, notificationStateSchema, operationSchema, reviewSchema, savedViewSchema, prepareCommit, validateState,
+  emptyNotifications, emptyState, notificationStateSchema, operationSchema, reviewSchema, savedViewSchema, syncProgressSchema,
+  prepareCommit, validateState,
   type Change, type ConflictReview, type LocalStore, type NotificationState, type NotificationStore,
-  type Operation, type SavedView, type SavedViewStore, type State, type SyncStore,
+  type Operation, type SavedView, type SavedViewStore, type State, type SyncProgress, type SyncStore,
 } from '@tasktria/core';
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
@@ -41,6 +42,15 @@ async function readViews(tx: IDBTransaction): Promise<SavedView[]> {
 async function readNotificationState(tx: IDBTransaction) {
   const raw: unknown = await result(tx.objectStore('snapshot').get('notifications'));
   return raw === undefined ? emptyNotifications() : notificationStateSchema.parse(raw);
+}
+
+async function readSyncProgress(tx: IDBTransaction): Promise<SyncProgress> {
+  const raw: unknown = await result(tx.objectStore('snapshot').get('sync-progress'));
+  return raw === undefined ? {} : syncProgressSchema.parse(raw);
+}
+
+function saveSyncProgress(tx: IDBTransaction, progress: SyncProgress) {
+  tx.objectStore('snapshot').put(syncProgressSchema.parse(progress), 'sync-progress');
 }
 
 export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore, NotificationStore {
@@ -120,8 +130,17 @@ export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore, No
 
   async checkpoint() {
     return this.transaction(['snapshot', 'outbox'], 'readonly', async tx => {
-      const [{ generation }, pending, reviews] = await Promise.all([snapshot(tx), queue(tx), readReviews(tx)]);
-      return { generation, pending, reviews };
+      const [{ generation }, pending, reviews, progress] = await Promise.all([
+        snapshot(tx), queue(tx), readReviews(tx), readSyncProgress(tx),
+      ]);
+      return { generation, pending, reviews, progress };
+    });
+  }
+
+  async deferUntil(retryAt: number) {
+    await this.transaction(['snapshot'], 'readwrite', async tx => {
+      const progress = await readSyncProgress(tx);
+      if (retryAt > (progress.retryAt ?? 0)) saveSyncProgress(tx, { ...progress, retryAt });
     });
   }
 
@@ -135,10 +154,11 @@ export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore, No
     });
   }
 
-  async accept(generation: string, state: State): Promise<boolean> {
+  async accept(generation: string, state: State, revision?: string): Promise<boolean> {
     return this.transaction(['snapshot', 'outbox'], 'readwrite', async tx => {
       if ((await snapshot(tx)).generation !== generation) return false;
       saveSnapshot(tx, validateState(state));
+      if (revision !== undefined) saveSyncProgress(tx, { ...await readSyncProgress(tx), revision });
       tx.objectStore('outbox').clear();
       tx.objectStore('snapshot').delete('reviews');
       return true;

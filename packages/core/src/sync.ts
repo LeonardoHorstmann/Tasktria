@@ -2,23 +2,27 @@
 import { itemSchema, operationSchema, sameDependencies, validateState, type Change, type FieldValue, type Operation, type RecordChange, type State, type WorkItem } from './model.js';
 import { type ConflictReview, type Side } from './review.js';
 import { applyChange, previousChange } from './storage.js';
+import { rateLimitIssue, SyncIssue, type DeferredSync, type SyncProgress } from './sync-status.js';
 
 export interface SyncStore {
-  checkpoint(): Promise<{ generation: string; pending: Operation[]; reviews: ConflictReview[] }>;
+  checkpoint(): Promise<{ generation: string; pending: Operation[]; reviews: ConflictReview[]; progress: SyncProgress }>;
   saveReviews(generation: string, reviews: ConflictReview[]): Promise<boolean>;
   /** Install the reconciled snapshot and acknowledge the checkpoint in one local transaction. */
-  accept(generation: string, state: State): Promise<boolean>;
+  accept(generation: string, state: State, revision?: string): Promise<boolean>;
+  deferUntil(retryAt: number): Promise<void>;
 }
 
 export interface SyncTransport {
   /** State and receipt IDs must come from the same immutable revision. */
-  pull(): Promise<{ revision: string; state: State; receipts: readonly string[] }>;
+  pull(previousRevision?: string): Promise<{ revision: string; state: State; receipts: readonly string[] }>;
   /** Atomically replace the expected revision and append the supplied receipts. */
-  push(expectedRevision: string, state: State, operationIds: readonly string[]): Promise<'accepted' | 'retry'>;
+  push(expectedRevision: string, state: State, operationIds: readonly string[]): Promise<'accepted' | 'retry' | { revision: string }>;
+  /** Cancel network activity when a connected session closes. */
+  stop?(): void;
 }
 
 export type SyncResult = { kind: 'current' | 'retry' } |
-  { kind: 'conflict'; operationId: string; reason: string };
+  { kind: 'conflict'; operationId: string; reason: string } | DeferredSync;
 
 function canonical(value: unknown) {
   return JSON.stringify(value, (_key, nested: unknown) => {
@@ -132,7 +136,20 @@ export async function resolveConflict(store: SyncStore, reviewId: string, choice
 /** One bounded reconciliation attempt. A transport error leaves unacknowledged work durable. */
 export async function synchronizeOnce(store: SyncStore, transport: SyncTransport): Promise<SyncResult> {
   const checkpoint = await store.checkpoint();
-  const remote = await transport.pull();
+  try {
+    if (checkpoint.progress.retryAt !== undefined && checkpoint.progress.retryAt > Date.now()) {
+      throw rateLimitIssue(checkpoint.progress.retryAt);
+    }
+    return await synchronizeCheckpoint(store, transport, checkpoint);
+  } catch (error) {
+    if (!(error instanceof SyncIssue)) throw error;
+    if (error.retryAt !== undefined && error.retryAt !== checkpoint.progress.retryAt) await store.deferUntil(error.retryAt);
+    return { kind: 'deferred', reason: error.reason, message: error.message, ...(error.retryAt !== undefined && { retryAt: error.retryAt }) };
+  }
+}
+
+async function synchronizeCheckpoint(store: SyncStore, transport: SyncTransport, checkpoint: Awaited<ReturnType<SyncStore['checkpoint']>>): Promise<SyncResult> {
+  const remote = await transport.pull(checkpoint.progress.revision);
   let merged = validateState(remote.state);
   const receipts = new Set(remote.receipts);
   const publish: string[] = [];
@@ -163,10 +180,16 @@ export async function synchronizeOnce(store: SyncStore, transport: SyncTransport
     }
     publish.push(op.id);
   }
+  let revision = remote.revision;
   if (publish.length) {
     const result = await transport.push(remote.revision, merged, publish);
     if (result === 'retry') return { kind: 'retry' };
-    if (result !== 'accepted') throw new Error('Transport did not acknowledge the batch');
+    if (result !== 'accepted') {
+      if (!result || typeof result !== 'object' || typeof result.revision !== 'string' || !result.revision) {
+        throw new Error('Transport did not acknowledge the batch');
+      }
+      revision = result.revision;
+    }
   }
-  return { kind: await store.accept(checkpoint.generation, merged) ? 'current' : 'retry' };
+  return { kind: await store.accept(checkpoint.generation, merged, revision) ? 'current' : 'retry' };
 }

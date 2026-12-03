@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { Command } from 'commander';
-import { SyncSession, synchronizeOnce, type SyncResult } from '@tasktria/core';
+import { rateLimitIssue, SyncIssue, SyncSession, synchronizeOnce, type SyncResult } from '@tasktria/core';
 import { discoverGitHubTarget, GitHubTransport, gitHubTargetSchema, type GitHubTarget } from '@tasktria/github';
 import type { SqliteStore } from '@tasktria/local-node';
 
@@ -14,7 +14,7 @@ export function targetOf(store: SqliteStore): GitHubTarget | undefined {
 
 function tokenFromEnvironment() {
   const token = process.env.TASKTRIA_GITHUB_TOKEN;
-  if (!token) throw new Error('Set TASKTRIA_GITHUB_TOKEN to connect to GitHub');
+  if (!token) throw new SyncIssue('access', 'Set TASKTRIA_GITHUB_TOKEN to connect to GitHub.');
   return token;
 }
 
@@ -30,6 +30,10 @@ function deferred(error: unknown) {
 function report(result: SyncResult) {
   if (result.kind === 'conflict') process.stderr.write('Tasktria sync needs review. Run tasktria sync conflicts.\n');
   if (result.kind === 'retry') process.stderr.write('Tasktria sync will retry after a concurrent update.\n');
+  if (result.kind === 'deferred') {
+    const until = result.retryAt === undefined ? '' : ' Retry after ' + new Date(result.retryAt).toISOString() + '.';
+    deferred(new Error(result.message + until));
+  }
 }
 
 /** Keep a failed sync attempt independent from the result of the local command. */
@@ -66,12 +70,19 @@ export function addConnectionCommands(program: Command, sync: Command, withStore
       const address = { owner: owner.toLowerCase(), repository: repository.toLowerCase(), branch: options.branch };
       const target = await withStore(async store => {
         if (store.syncTarget() !== undefined) throw new Error('This data directory already has a sync target');
-        const target = options.repoId === undefined
-          ? await discoverGitHubTarget(address, tokenFromEnvironment)
-          : gitHubTargetSchema.parse({ ...address, repositoryId: Number(options.repoId) });
-        const remote = await transportFor(target).pull();
-        store.bindSyncTarget(JSON.stringify(target), remote.state);
-        return target;
+        const { retryAt } = (await store.checkpoint()).progress;
+        if (retryAt !== undefined && retryAt > Date.now()) throw rateLimitIssue(retryAt);
+        try {
+          const target = options.repoId === undefined
+            ? await discoverGitHubTarget(address, tokenFromEnvironment)
+            : gitHubTargetSchema.parse({ ...address, repositoryId: Number(options.repoId) });
+          const remote = await transportFor(target).pull();
+          store.bindSyncTarget(JSON.stringify(target), remote.state, remote.revision);
+          return target;
+        } catch (error) {
+          if (error instanceof SyncIssue && error.retryAt !== undefined) await store.deferUntil(error.retryAt);
+          throw error;
+        }
       });
       emit({ status: 'connected', target });
     });

@@ -376,8 +376,12 @@ sync.command('status').description('Show the local queue and connection settings
   emit(await withStore(async store => {
     const target = targetOf(store);
     const checkpoint = await store.checkpoint();
+    const { revision, retryAt } = checkpoint.progress;
     return target
-      ? { status: 'connected', pending: checkpoint.pending.length, reviews: checkpoint.reviews.length, target }
+      ? {
+        status: 'connected', pending: checkpoint.pending.length, reviews: checkpoint.reviews.length, target,
+        ...(revision && { revision }), ...(retryAt !== undefined && retryAt > Date.now() && { retryAt: new Date(retryAt).toISOString() }),
+      }
       : { status: 'local-only', pending: checkpoint.pending.length };
   }));
 });

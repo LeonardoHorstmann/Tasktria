@@ -3,6 +3,7 @@ export * from './model.js';
 export * from './storage.js';
 export * from './query.js';
 export * from './sync.js';
+export * from './sync-status.js';
 export * from './session.js';
 export * from './review.js';
 export * from './views.js';

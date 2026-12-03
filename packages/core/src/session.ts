@@ -13,6 +13,7 @@ export class SyncSession {
   private changed = false;
   private closed = false;
   private retryDelay = 1000;
+  private retryNotBefore = 0;
 
   constructor(
     private readonly store: LocalStore & SyncStore,
@@ -46,13 +47,15 @@ export class SyncSession {
   async close() {
     this.closed = true;
     this.cancel?.();
+    this.transport.stop?.();
     await this.active;
   }
 
   private scheduleAttempt(delayMs: number) {
     if (this.closed) return;
     this.cancel?.();
-    this.cancel = this.schedule(delayMs, async () => {
+    const wait = Math.min(2_147_483_647, Math.max(delayMs, this.retryNotBefore - Date.now()));
+    this.cancel = this.schedule(wait, async () => {
       this.cancel = undefined;
       this.active = this.attempt();
       try {
@@ -70,10 +73,15 @@ export class SyncSession {
     } catch (error) {
       result = { kind: 'offline', error };
     }
+    if (this.closed) return;
+    if (result.kind === 'deferred') this.retryNotBefore = result.retryAt ?? (Date.now() + 60_000);
+    else this.retryNotBefore = 0;
     this.report(result);
     const editedDuringAttempt = this.changed;
     this.changed = false;
-    if (result.kind === 'retry' || result.kind === 'offline') {
+    if (result.kind === 'deferred') {
+      this.scheduleAttempt(0);
+    } else if (result.kind === 'retry' || result.kind === 'offline') {
       this.scheduleAttempt(this.retryDelay);
       this.retryDelay = Math.min(this.retryDelay * 2, 60000);
     } else {

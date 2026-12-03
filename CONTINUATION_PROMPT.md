@@ -1,6 +1,6 @@
 # Tasktria continuation prompt
 
-Continue developing Tasktria in the existing checkout. Start implementing **everyday editing** in this session. Follow the six stages below in order and work in small, usable increments. Keep broader synchronization work in stage 5. Backup comes last and starts only after GitHub synchronization has earned trust in actual use.
+Continue developing Tasktria in the existing checkout. Start implementing **everyday editing** in this session. Follow the five active stages below in order and work in small, usable increments. Keep broader synchronization work in stage 5. Backup is deferred by user request until explicitly resumed.
 
 ## Start from the current checkout
 
@@ -13,7 +13,7 @@ Read `AGENTS.md` if present, `README.md`, `docs/PROGRESS.md`, `docs/DECISIONS.md
 3. **Consolidate the Web app.** Make the implemented workflows coherent on desktop and mobile. Close gaps in navigation, keyboard accessibility, error feedback, offline launch, installation, and upgrade handling. Keep Android aligned through the shared UI and make the Web build ready for static hosting.
 4. **Reminders.** Implement recurring work, deadline reminders, scheduled alerts, and the notification center. Keep recurrence and scheduling rules in the shared core and adapt delivery to each platform. Document time-zone behavior and background delivery limits.
 5. **Synchronization.** Harden the existing GitHub connection. Use evidence from everyday operation to address retry behavior, offline replay, conflict resolution, and recovery after interrupted requests. Treat GitHub as trusted for backup only after a real write from one client is confirmed on another and offline and conflicting edits are reconciled without silent loss. Keep this gate open while that evidence is missing.
-6. **Backup and restore.** Start this stage only after the GitHub trust gate is met. Implement portable, validated JSON export and restore first. Preserve work and pending edits during restore, and exclude credentials from exports. Add optional Google Drive backup as a follow-on within this final stage.
+**Deferred future work — backup and restore.** Resume only on explicit request and after the GitHub trust gate is met. Implement portable, validated JSON export and restore first. Preserve work and pending edits during restore, and exclude credentials from exports. Add optional Google Drive backup as a follow-on within this final stage.
 
 ## Working agreement
 

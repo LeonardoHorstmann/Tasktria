@@ -224,6 +224,19 @@ export async function verifyWebUi(mark) {
     await waitFor(() => iframe.contentWindow.tasktriaTestProvider().state.categories
       .some(category => category.name === 'Connected category'), 'Connected category was not published');
 
+    await mark('checking GitHub pacing and queued edits');
+    iframe.contentWindow.tasktriaTestRateLimit();
+    click('#sync-now');
+    await waitFor(() => find('#sync-details').textContent.includes('Retry after'), 'Rate limit did not surface its retry time');
+    const calls = iframe.contentWindow.tasktriaTestProvider().apiCalls;
+    click('#create');
+    value('#item-form [name="title"]', 'Queued while GitHub waits');
+    submit('#item-form');
+    await waitFor(() => rows().includes('Queued while GitHub waits') && find('#sync-details').textContent.includes('1 pending edit'),
+      'A rate-limited edit did not remain available and queued');
+    click('#sync-now');
+    check(iframe.contentWindow.tasktriaTestProvider().apiCalls === calls, 'Manual sync skipped the active rate-limit window');
+
     await mark('checking the PWA upgrade');
     const app = iframe.contentWindow;
     await waitFor(() => app.navigator.serviceWorker.controller && find('#app-status').textContent.includes('Ready to open offline'),
@@ -290,6 +303,10 @@ export async function verifyWebUi(mark) {
     check(!JSON.stringify(iframe.contentWindow.localStorage).includes('test-browser-token'), 'Token stored in localStorage');
     click('#connection');
     check(!find('#sync-form [name="token"]').value, 'Reload refilled the token');
+    value('#sync-form [name="token"]', 'test-browser-token');
+    submit('#sync-form');
+    await waitFor(() => find('#settings-error').textContent.includes('asked Tasktria to wait'), 'Offline reload lost the saved retry window');
+    check(iframe.contentWindow.tasktriaTestProvider().apiCalls === 0, 'Reconnect ignored the saved retry window');
     click('#local');
     await waitFor(() => rows().includes('Local sample'), 'Switching profile lost offline work');
     check(!rows().includes('Connected sample'), 'GitHub profile leaked into local workspace');
@@ -440,7 +457,8 @@ export async function verifyWebUi(mark) {
     const editingCheck = 'Everyday editing stores typed fields, comments, stable category names and confirmed removals while offline';
     return [localCheck, categoryCheck, promotionCheck, updateCheck, editingCheck, ganttCheck, calendarCheck, savedCheck, navigationCheck, installCheck,
       'Web pulls and publishes using a session token and preserves separate profiles after reload',
-      conflictCheck, remindersCheck, 'PWA opens the cached app and data when its server is unavailable'];
+      conflictCheck, remindersCheck, 'Rate limits preserve queued edits across Web reload and prevent premature retries',
+      'PWA opens the cached app and data when its server is unavailable'];
   } finally {
     iframe.remove();
   }

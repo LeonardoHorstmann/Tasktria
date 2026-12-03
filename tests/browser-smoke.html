@@ -43,7 +43,7 @@ try {
   const first = await transport.pull();
   token = 'synthetic-second';
   await transport.pull();
-  if (first.state.items[0].id !== item.id || seen.length !== 6 ||
+  if (first.state.items[0].id !== item.id || seen.length !== 5 ||
       seen.some((header, index) => header !== 'Bearer synthetic-' + (index < 3 ? 'first' : 'second'))) {
     throw new Error('Shared adapter failed to use the browser token provider');
   }

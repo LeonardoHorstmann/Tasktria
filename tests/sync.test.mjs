@@ -208,6 +208,34 @@ test('connected sessions schedule edits automatically, back off offline and resu
   await assert.rejects(session.commit(() => ({ entity: 'item', value: item(3) })), /closed/);
 });
 
+test('closing a session cancels active network work while keeping the edit queued', async t => {
+  const store = device(t);
+  const saved = await create(store, 1);
+  const attempts = [];
+  const reports = [];
+  let cancelPull;
+  let pullStarted;
+  const started = new Promise(resolve => { pullStarted = resolve; });
+  const session = new SyncSession(store, {
+    pull() {
+      pullStarted();
+      return new Promise((_resolve, reject) => { cancelPull = () => reject(new Error('Canceled request')); });
+    },
+    push() { throw new Error('Canceled attempts cannot publish'); },
+    stop() { cancelPull(); },
+  }, (_delay, work) => {
+    attempts.push(work);
+    return () => {};
+  }, report => reports.push(report));
+  const active = attempts[0]();
+  await started;
+  await session.close();
+  await active;
+  assert.deepEqual(await store.pending(), [saved]);
+  assert.equal(attempts.length, 1);
+  assert.deepEqual(reports, []);
+});
+
 async function sharedItem(t, extra = {}) {
   const a = device(t), b = device(t), shared = remote();
   await a.commit(() => ({ entity: 'item', value: item(1, extra) }));

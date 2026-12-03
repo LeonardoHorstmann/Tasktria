@@ -41,13 +41,19 @@ const policy = [
 await writeFile(index, html.replace('<title>', `<meta http-equiv="Content-Security-Policy" content="${policy}">\n  <title>`));
 
 const icons = [{ src: './branding/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }];
+let iconRenderer = 'magick';
 for (const [size, artSize, purpose] of [[192, 168, 'any'], [512, 448, 'any'], [512, 345, 'maskable']]) {
   const path = 'branding/icon-' + size + (purpose === 'maskable' ? '-maskable' : '') + '.png';
-  const render = spawnSync('magick', [
+  const args = [
     '-background', 'none', '-density', '480', 'msvg:' + join(output, 'branding/icon.svg'), '-resize', artSize + 'x' + artSize,
     '-background', '#ffffff', '-gravity', 'center', '-extent', size + 'x' + size,
     '-alpha', 'remove', '-strip', join(output, path),
-  ], { stdio: 'inherit' });
+  ];
+  let render = spawnSync(iconRenderer, args, { stdio: 'inherit' });
+  if (render.error?.code === 'ENOENT' && iconRenderer === 'magick') {
+    iconRenderer = 'convert';
+    render = spawnSync(iconRenderer, args, { stdio: 'inherit' });
+  }
   if (render.error?.code === 'ENOENT') break;
   if (render.error) throw render.error;
   if (render.status !== 0) throw new Error('Could not generate PWA branding icons');

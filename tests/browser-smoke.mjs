@@ -123,7 +123,7 @@ try {
   const report = JSON.parse(await completion.promise);
   assert.ok(!report.error, report.error);
   await fixture.verify(report.interop);
-  assert.equal(report.passed.length, 26);
+  assert.equal(report.passed.length, 27);
   for (const name of report.passed) process.stdout.write('PASS ' + name + '\n');
   process.stdout.write(engine + ': ' + report.passed.length + ' browser checks passed\n');
 } finally {

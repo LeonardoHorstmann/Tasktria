@@ -66,7 +66,11 @@ Open the local Web workspace on [localhost](http://127.0.0.1:4173/) after starti
 - The client configures the owner, repository name, pinned numeric repository ID and branch. It supplies a device-local token provider to the transport. The adapter checks repository privacy and identity before reading or writing snapshots. It sends credentials only to the fixed GitHub API host and rejects redirects.
 - The branch points to a commit whose snapshot holds both the state and receipt IDs. The transport resolves the head once and reads that immutable commit. Each operation receipt identifies an already handled operation and survives a lost network response.
 - Publication prepares a tree based on the existing tree, then creates a commit whose sole parent is the revision read by the client. A non-forcing reference update publishes the commit. If another writer advanced the head, reconciliation reads the new head before attempting another publication. This relies on append-only branch history. A reset or force push can invalidate receipt history and the fast-forward concurrency guarantee. [GitHub tree API](https://docs.github.com/en/rest/git/trees#create-a-tree) · [GitHub commit API](https://docs.github.com/en/rest/git/commits#create-a-commit) · [GitHub reference update API](https://docs.github.com/en/rest/git/refs#update-a-reference)
-- Missing initialization, unsupported formats, receipt collisions and invalid graphs surface errors. The provisional snapshot and receipt envelope has a 1 MiB size limit. Retention, rate limits, target migration and live browser authentication remain open.
+- Missing initialization, unsupported formats, receipt collisions and invalid graphs surface errors. The provisional snapshot and receipt envelope has a 1 MiB size limit. Receipt retention, target migration and live browser authentication remain open.
+
+The local workspace retains the last accepted commit across restarts. When the head changes, the GitHub adapter verifies that the accepted commit is its ancestor and that its receipts still exist. A failed check defers synchronization and preserves pending edits. The first connection establishes the baseline. Keep the branch append-only, including between the final head check and publication.
+
+Provider retry deadlines are stored locally. Ordinary edits, manual retry and restarting the client honor the same deadline. For a recognized rate limit without a usable provider deadline the client waits one minute. CLI users can inspect the accepted revision and active deadline with `tasktria sync status`. [GitHub rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 
 A work-item removal includes its reviewed comments. If a second device adds or changes a comment or attaches a new child before publication, the removal is blocked. Category removal is also blocked if another client has assigned work to it. Keep the remote record to review the new dependencies before trying again. See [removal decisions](DECISIONS.md#removing-work-and-categories) for compatibility with older clients.
 
@@ -80,3 +84,14 @@ tasktria sync resolve "$review_id" --keep local
 ```
 
 Use `--keep remote` to stage the other preview. Staging persists the choice for the next connected synchronization attempt. A changed remote revision generates a new review. The local snapshot and queue are updated after remote acknowledgment. Several conflicting operations can require separate reviews before the batch can publish. The Web app shows the same durable reviews under **Review conflicts**, with the competing values shown side by side. It also accepts an offline choice and applies it when synchronization resumes. CLI and browser tests use a synthetic remote.
+
+## Live acceptance check
+
+Use a disposable category and task in the connected workspace on each device. Record the client versions and outcomes without including tokens or private task titles.
+
+1. Create the category and task on Linux. Confirm that Web and Android receive the same task and category.
+2. Take Web offline and edit the task. Change a different field on Android. Reconnect Web and confirm that all three clients show both changes after synchronization.
+3. Repeat with competing edits to the same field. Review the conflict, choose an outcome, and confirm that all three clients converge on that value.
+4. Restart the clients. Verify that the queue is empty, no duplicate task appears, and the accepted revision on Linux matches the data branch head after edits settle.
+
+Record the results in the progress tracker before starting backup work.

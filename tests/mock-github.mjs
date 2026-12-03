@@ -21,14 +21,24 @@ globalThis.fetch = async (url, request) => {
   const path = endpoint.pathname.slice(route.length);
   const db = JSON.parse(readFileSync(file, 'utf8'));
   if (db.unavailable) throw new Error('Simulated connection failure');
+  if (db.rateLimit) return Response.json({ message: 'Secondary rate limit' }, { status: 429, headers: { 'Retry-After': '60' } });
 
   if (request.method === 'GET') {
     if (!path) return Response.json({ id: 42, full_name: 'example/tasktria-data', private: true });
     if (path === '/git/ref/heads/tasktria-data') return Response.json({ ref, object: { type: 'commit', sha: db.head } });
     if (path.startsWith('/git/commits/')) return Response.json({ sha: db.head, tree: { sha: db.head } });
+    if (path.startsWith('/compare/')) {
+      const [before, after] = path.slice('/compare/'.length).split('...');
+      assert.equal(after, db.head);
+      return Response.json(db.history?.[before]
+        ? { status: 'ahead', behind_by: 0, merge_base_commit: { sha: before } }
+        : { status: 'diverged', behind_by: 1, merge_base_commit: { sha: db.head } });
+    }
     if (path === '/contents/tasktria-state.json') {
-      assert.equal(endpoint.searchParams.get('ref'), db.head);
-      return Response.json({ format: 'tasktria-sync-v1', state: db.state, receipts: db.receipts });
+      const revision = endpoint.searchParams.get('ref');
+      const snapshot = revision === db.head ? db : db.history?.[revision];
+      assert.ok(snapshot);
+      return Response.json({ format: 'tasktria-sync-v1', state: snapshot.state, receipts: snapshot.receipts });
     }
   }
 
@@ -49,7 +59,8 @@ globalThis.fetch = async (url, request) => {
   }
   if (request.method === 'PATCH' && path === '/git/refs/heads/tasktria-data') {
     assert.deepEqual(payload, { force: false, sha: draft.head });
-    writeFileSync(file, JSON.stringify({ head: draft.head, state: draft.state, receipts: draft.receipts }));
+    const history = { ...db.history, [db.head]: { state: db.state, receipts: db.receipts } };
+    writeFileSync(file, JSON.stringify({ head: draft.head, state: draft.state, receipts: draft.receipts, history }));
     return Response.json({ ref, object: { type: 'commit', sha: draft.head } });
   }
   throw new Error('Unexpected synthetic GitHub request');

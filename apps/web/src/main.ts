@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
   builtInViews, calendarSettingsSchema, completeWork, createWorkItem, executeView, executions, fieldSchema, fieldTypes, importances,
-  itemSchema, mergeWorkItemChanges, overallStatuses, queryFields, removeItem, resolveConflict, SyncSession, viewPresetSchema, workSchedules,
+  itemSchema, mergeWorkItemChanges, overallStatuses, queryFields, rateLimitIssue, removeItem, resolveConflict, SyncIssue, SyncSession, viewPresetSchema, workSchedules,
   type ConflictReview, type Removal, type SavedView, type Side,
   type Calendar, type CalendarSettings, type State, type SyncResult, type ViewPreset, type WorkItem, type WorkSchedule,
 } from '@tasktria/core';
@@ -29,6 +29,8 @@ const viewButtons = document.querySelectorAll<HTMLButtonElement>(selector);
 const heading = element('#heading');
 const profile = element('#profile');
 const status = element('#sync-status');
+const syncDetails = element('#sync-details');
+const syncNow = element<HTMLButtonElement>('#sync-now');
 const category = element<HTMLSelectElement>('#category');
 const days = element<HTMLSelectElement>('#days');
 const filterField = element<HTMLSelectElement>('#filter-field');
@@ -140,6 +142,8 @@ let target: GitHubTarget | undefined;
 let session: SyncSession | undefined;
 let forgetToken: (() => void) | undefined;
 let busy = false;
+let pendingSync = 0;
+let syncIssue = '';
 
 function formControl<T extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(form: HTMLFormElement, name: string): T {
   const input = form.elements.namedItem(name);
@@ -369,18 +373,32 @@ async function refresh() {
   const [next, checkpoint, views] = await Promise.all([active.read(), active.checkpoint(), active.listViews()]);
   if (active !== store) return;
   state = next;
+  pendingSync = checkpoint.pending.length;
   savedViews = views;
   notifications.use(active, workspaceName(target), next);
   updateConflicts(checkpoint.reviews);
+  showSyncDetails();
   render();
 }
 
 function showWorkspace() {
   profile.textContent = target ? target.owner + '/' + target.repository + ' · ' + target.branch : 'Local workspace';
   setText(status, session ? 'Checking GitHub…' : target ? 'Offline · sign in to sync' : 'Stored on this device');
+  syncNow.hidden = !session;
+  syncIssue = '';
+  showSyncDetails();
   disconnect.hidden = !session && !(canRememberToken && target);
   disconnect.textContent = canRememberToken ? 'Disconnect and forget token' : 'Disconnect';
 }
+
+function showSyncDetails() {
+  const pending = pendingSync ? `${pendingSync} pending edit${pendingSync === 1 ? '' : 's'}` : '';
+  const details = target ? [pending, syncIssue].filter(Boolean).join(' · ') : '';
+  syncDetails.hidden = !details;
+  setText(syncDetails, details);
+}
+
+syncNow.addEventListener('click', () => session?.wake());
 
 function updateDependencyChoices() {
   const project = formControl(itemForm, 'kind').value === 'project';
@@ -503,8 +521,11 @@ itemForm.addEventListener('submit', async event => {
       return { entity: 'item', value: completeWork(merged) };
     });
     session?.wake();
-    editor.close();
-    await refresh();
+    try {
+      await refresh();
+    } finally {
+      editor.close();
+    }
   } catch (error) {
     (editor.open ? editorError : workspaceError).textContent = message(error);
   } finally {
@@ -789,8 +810,14 @@ function startSession(active: IndexedDbStore, transport: GitHubTransport) {
     if (active !== store || !session) return;
     const labels: Record<SyncResult['kind'], string> = {
       current: 'Synced with GitHub', conflict: 'Sync conflict · local edits kept', retry: 'Retrying synchronization…',
+      deferred: 'Sync paused · local edits kept',
     };
+    syncIssue = result.kind === 'deferred' ? result.message : '';
+    if (result.kind === 'deferred' && result.retryAt !== undefined) {
+      syncIssue += ' Retry after ' + new Date(result.retryAt).toLocaleString() + '.';
+    }
     setText(status, result.kind === 'offline' ? 'Sync paused · local edits kept' : labels[result.kind]);
+    showSyncDetails();
     void refresh().catch(error => { workspaceError.textContent = message(error); });
   }, { pollConflicts: true });
 }
@@ -819,10 +846,12 @@ async function switchWorkspace(nextTarget?: GitHubTarget, rememberChoice = true)
   let snapshot: State;
   let reviews: ConflictReview[];
   let views: SavedView[];
+  let pending: number;
   try {
     const [loaded, checkpoint, saved] = await Promise.all([next.read(), next.checkpoint(), next.listViews()]);
     snapshot = loaded;
     reviews = checkpoint.reviews;
+    pending = checkpoint.pending.length;
     views = saved;
     if (rememberChoice) {
       if (nextTarget) localStorage.setItem(connectionChoice, JSON.stringify(nextTarget));
@@ -840,6 +869,7 @@ async function switchWorkspace(nextTarget?: GitHubTarget, rememberChoice = true)
   manageFields.disabled = false;
   target = nextTarget;
   state = snapshot;
+  pendingSync = pending;
   savedViews = views;
   notifications.use(next, workspaceName(nextTarget), snapshot);
   soonDays = undefined;
@@ -851,6 +881,22 @@ async function switchWorkspace(nextTarget?: GitHubTarget, rememberChoice = true)
   updateConflicts(reviews);
   showWorkspace();
   showPreset({ view: 'all' });
+}
+
+async function verifyConnection(nextTarget: GitHubTarget, token: string) {
+  const next = await IndexedDbStore.open(workspaceName(nextTarget));
+  try {
+    const { progress } = await next.checkpoint();
+    if (progress.retryAt !== undefined && progress.retryAt > Date.now()) throw rateLimitIssue(progress.retryAt);
+    try {
+      await new GitHubTransport(nextTarget, () => token).pull(progress.revision);
+    } catch (error) {
+      if (error instanceof SyncIssue && error.retryAt !== undefined) await next.deferUntil(error.retryAt);
+      throw error;
+    }
+  } finally {
+    next.close();
+  }
 }
 
 settingsButton.addEventListener('click', () => {
@@ -885,7 +931,7 @@ syncForm.addEventListener('submit', async event => {
     const nextTarget = known
       ? { ...target!, branch }
       : await discoverGitHubTarget({ owner, repository, branch }, () => token);
-    await new GitHubTransport(nextTarget, () => token).pull();
+    await verifyConnection(nextTarget, token);
     await switchWorkspace(nextTarget);
     if (!store) throw new Error('Workspace unavailable.');
     if (saveOnDevice) await rememberToken(nextTarget, token);

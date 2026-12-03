@@ -5,9 +5,9 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  emptyNotifications, emptyState, notificationStateSchema, operationSchema, reviewSchema, savedViewSchema,
+  emptyNotifications, emptyState, notificationStateSchema, operationSchema, reviewSchema, savedViewSchema, syncProgressSchema,
   prepareCommit, validateState, type Change, type ConflictReview, type LocalStore, type NotificationState,
-  type NotificationStore, type Operation, type SavedView, type SavedViewStore, type State, type SyncStore,
+  type NotificationStore, type Operation, type SavedView, type SavedViewStore, type State, type SyncProgress, type SyncStore,
 } from '@tasktria/core';
 
 function outsideSource(directory: string, source: string) {
@@ -58,6 +58,7 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore, Notif
         CREATE TABLE IF NOT EXISTS conflict_reviews (operation_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_target (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_guard (id INTEGER PRIMARY KEY CHECK (id = 1), generation TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sync_progress (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outbox (sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
       `);
@@ -85,7 +86,7 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore, Notif
   }
 
   /** Adopt an initial remote snapshot only if the local database is still unbound and empty. */
-  bindSyncTarget(target: string, state: State): void {
+  bindSyncTarget(target: string, state: State, revision?: string): void {
     this.transaction(() => {
       if (this.syncTarget() !== undefined) throw new Error('This data directory already has a sync target');
       const local = this.snapshot();
@@ -96,6 +97,7 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore, Notif
       }
       this.db.prepare('INSERT INTO sync_target (id, payload) VALUES (1, ?)').run(target);
       this.saveSnapshot(state);
+      if (revision !== undefined) this.saveProgress({ ...this.syncProgress(), revision });
       this.advanceGeneration();
     });
   }
@@ -143,12 +145,29 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore, Notif
     this.db.prepare('INSERT OR REPLACE INTO sync_guard VALUES (1, ?)').run(randomUUID());
   }
 
+  private syncProgress(): SyncProgress {
+    const row = this.db.prepare('SELECT payload FROM sync_progress WHERE id = 1').get();
+    return row ? syncProgressSchema.parse(JSON.parse(String(row.payload))) : {};
+  }
+
+  private saveProgress(progress: SyncProgress) {
+    const payload = JSON.stringify(syncProgressSchema.parse(progress));
+    this.db.prepare('INSERT OR REPLACE INTO sync_progress (id, payload) VALUES (1, ?)').run(payload);
+  }
+
+  async deferUntil(retryAt: number) {
+    this.transaction(() => {
+      const progress = this.syncProgress();
+      if (retryAt > (progress.retryAt ?? 0)) this.saveProgress({ ...progress, retryAt });
+    });
+  }
+
   async checkpoint() {
     return this.transaction(() => {
       this.snapshot(); // Refuse to replace an unreadable local snapshot during a pull.
       const reviews = this.db.prepare('SELECT payload FROM conflict_reviews ORDER BY rowid').all()
         .map(row => reviewSchema.parse(JSON.parse(String(row.payload))));
-      return { generation: this.generation(), pending: this.queue(), reviews };
+      return { generation: this.generation(), pending: this.queue(), reviews, progress: this.syncProgress() };
     });
   }
 
@@ -166,10 +185,11 @@ export class SqliteStore implements LocalStore, SyncStore, SavedViewStore, Notif
     });
   }
 
-  async accept(generation: string, state: State): Promise<boolean> {
+  async accept(generation: string, state: State, revision?: string): Promise<boolean> {
     return this.transaction(() => {
       if (this.generation() !== generation) return false;
       this.saveSnapshot(state);
+      if (revision !== undefined) this.saveProgress({ ...this.syncProgress(), revision });
       this.db.exec('DELETE FROM outbox; DELETE FROM conflict_reviews');
       this.advanceGeneration();
       return true;
