@@ -20,6 +20,12 @@ The supplied repository `LeonardoHorstmann/Tasktria-InternalMem` is initialized.
 }
 ```
 
+## Scheduling fields
+
+Updated clients read existing snapshots and queue entries without migration. New work-item records may include an optional `startDate` in YYYY-MM-DD format and optional `dependencyIds` containing predecessor UUIDs. Rollups, blocker status, Gantt plots and saved view recipes are computed or stored locally. The snapshot envelope stays at version 1. Update Linux, Web and Android before publishing the first scheduling edit. Earlier clients reject scheduling fields under their strict schema.
+
+Start dates merge like other native scalar fields. The reconciliation engine compares dependency lists by IDs. Different concurrent edits to the same list go to conflict review. A proposed merge that creates a dependency cycle, leaves a dangling reference or violates the project dependency rule also goes to review. Its pending operations remain durable.
+
 ## Shared token authentication
 
 Tasktria authenticates to the GitHub REST API over HTTPS with a bearer token. In your GitHub account settings, create a **fine-grained personal access token** with the repository selected under **Only select repositories**. Give it **Contents: Read and write** for synchronization. GitHub handles repository access and token revocation. [GitHub token setup](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) · [GitHub reference permissions](https://docs.github.com/en/rest/git/refs#update-a-reference)
@@ -59,6 +65,8 @@ Open the local Web workspace on [localhost](http://127.0.0.1:4173/) after starti
 - The branch points to a commit whose snapshot holds both the state and receipt IDs. The transport resolves the head once and reads that immutable commit. Each operation receipt identifies an already handled operation and survives a lost network response.
 - Publication prepares a tree based on the existing tree, then creates a commit whose sole parent is the revision read by the client. A non-forcing reference update publishes the commit. If another writer advanced the head, reconciliation reads the new head before attempting another publication. This relies on append-only branch history. A reset or force push can invalidate receipt history and the fast-forward concurrency guarantee. [GitHub tree API](https://docs.github.com/en/rest/git/trees#create-a-tree) · [GitHub commit API](https://docs.github.com/en/rest/git/commits#create-a-commit) · [GitHub reference update API](https://docs.github.com/en/rest/git/refs#update-a-reference)
 - Missing initialization, unsupported formats, receipt collisions and invalid graphs surface errors. The provisional snapshot and receipt envelope has a 1 MiB size limit. Retention, rate limits, target migration and live browser authentication remain open.
+
+A work-item removal includes its reviewed comments. If a second device adds or changes a comment or attaches a new child before publication, the removal is blocked. Category removal is also blocked if another client has assigned work to it. Keep the remote record to review the new dependencies before trying again. See [removal decisions](DECISIONS.md#removing-work-and-categories) for compatibility with older clients.
 
 ## Conflict review
 

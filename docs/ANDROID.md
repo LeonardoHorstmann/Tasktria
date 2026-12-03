@@ -15,7 +15,9 @@ cd apps/android/android
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Copy it to a test phone and open it there to install the preview. To build the app's instrumentation APK, run `./gradlew :app:assembleDebugAndroidTest`. To execute those tests, attach an Android device or start an emulator and run `./gradlew :app:connectedDebugAndroidTest`. The test uses synthetic tokens and verifies profile separation, replacement and deletion.
 
-Use **New category** next to the category filter. Assign it when creating or editing a work item. Open an existing task and select **Promote to project** to make it available as a parent.
+Use **New category** next to the category filter. Assign it when creating or editing a work item. Open an existing task and select **Promote to project** to make it available as a parent. Open **Custom fields** to create reusable definitions and **Comments** from a saved item. Select a category to rename or remove it, and review the confirmation before removing work.
+
+Set **Start date**, **Deadline**, and **Dependencies** in the item editor. Open **Gantt** to see the current filtered schedule. Use **Filters, sort & group** to refine it and save a view on this device. Install the updated builds on every client before syncing scheduling fields. [Synchronization compatibility](SYNC_PROTOCOL.md#scheduling-fields)
 
 ## Configure GitHub
 

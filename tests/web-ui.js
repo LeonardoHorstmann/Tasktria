@@ -12,7 +12,8 @@ function check(result, reason) {
   if (!result) throw new Error(reason);
 }
 
-export async function verifyWebUi() {
+export async function verifyWebUi(mark) {
+  await mark('opening the Web app');
   const iframe = browser.document.createElement('iframe');
   iframe.title = 'Tasktria test workspace';
   browser.document.body.append(iframe);
@@ -28,13 +29,14 @@ export async function verifyWebUi() {
     const click = selector => find(selector).click();
     const submit = selector => find(selector).requestSubmit();
     const value = (selector, text) => { find(selector).value = text; };
+    const change = selector => find(selector).dispatchEvent(new iframe.contentWindow.Event('change', { bubbles: true }));
     const rows = () => find('#items').textContent;
     await waitFor(() => find('#create') && !find('#create').disabled, 'Web app did not open');
     check(find('#remember-token-label').hidden, 'Ordinary browsers must not offer native credential storage');
     click('#create-category');
     value('#category-form [name="name"]', '   ');
     submit('#category-form');
-    check(find('#category-error').textContent.includes('Enter a category name'), 'Whitespace-only category accepted');
+    await waitFor(() => find('#category-error').textContent.includes('Enter a category name'), 'Whitespace-only category accepted');
     value('#category-form [name="name"]', '  Local category  ');
     submit('#category-form');
     const categoryOption = () => [...find('#category').options].find(option => option.text === 'Local category');
@@ -66,14 +68,42 @@ export async function verifyWebUi() {
     const parentOption = [...find('#item-form [name="parentId"]').options].find(option => option.text === 'Local sample');
     check(parentOption?.value, 'Promoted project is unavailable as a parent');
     value('#item-form [name="parentId"]', parentOption.value);
+    value('#item-form [name="startDate"]', '2028-02-29');
+    value('#item-form [name="deadline"]', '2028-03-04');
+    find('#dependency-list input[value="' + parentOption.value + '"]').checked = true;
     submit('#item-form');
     await waitFor(() => !find('#editor').open && rows().includes('Child of promoted item'), 'Child creation did not finish');
+    check(rows().includes('Waiting for dependencies'), 'Dependency did not appear in work list');
     click('[data-view="ongoing"]');
     check(rows().includes('Local sample'), 'Ongoing filter omitted the project');
     value('#category', localCategoryId);
     find('#category').dispatchEvent(new iframe.contentWindow.Event('change'));
     check(rows().includes('Local sample') && rows().includes('Local category'), 'Category filter omitted the project');
     const localCheck = 'Web creates and edits local work and applies a built-in view';
+    await mark('checking the filtered Gantt and saved view');
+    click('#toggle-gantt');
+    check(find('#toggle-gantt').getAttribute('aria-pressed') === 'true' && find('.gantt-bar[data-kind="project"]') &&
+      rows().includes('2028-02-29 → 2028-03-04') && !rows().includes('Child of promoted item'),
+    'Gantt did not roll up filtered-out descendants or preserve the built-in and category filters');
+    find('.view-controls').open = true;
+    value('#filter-field', 'startDate');
+    value('#filter-operator', '>=');
+    value('#filter-value', '2028-02-29');
+    click('#filter-add');
+    value('#sort-field', 'deadline');
+    value('#group-field', 'categoryId');
+    submit('#view-filters');
+    check(find('#items h2').textContent === 'Local category', 'Gantt grouping was not applied');
+    value('#filter-expression', 'invalid = true');
+    submit('#view-filters');
+    check(find('#view-error').textContent.includes('Unknown query field') && rows().includes('Local sample'),
+      'Invalid filter replaced the active view');
+    value('#filter-expression', 'startDate >= 2028-02-29');
+    value('#view-name', 'Local schedule');
+    submit('#save-view');
+    await waitFor(() => find('#saved-view').value, 'Gantt recipe was not saved');
+    const localScheduleId = find('#saved-view').value;
+    const ganttCheck = 'Gantt preserves filters and groups, derives project dates and marks unfinished dependencies';
 
     click('#connection');
     value('#sync-form [name="repository"]', 'Example/tasktria-data');
@@ -81,6 +111,7 @@ export async function verifyWebUi() {
     submit('#sync-form');
     await waitFor(() => rows().includes('Remote sample'), 'Browser failed to connect and pull');
     check(!rows().includes('Local sample'), 'Local profile leaked into GitHub profile');
+    check(![...find('#saved-view').options].some(option => option.value === localScheduleId), 'Saved views leaked across profiles');
     check(!find('#sync-form [name="token"]').value, 'Token was left in form');
     click('#create');
     value('#item-form [name="title"]', 'Connected sample');
@@ -126,6 +157,7 @@ export async function verifyWebUi() {
     await waitFor(() => iframe.contentWindow.tasktriaTestProvider().state.categories
       .some(category => category.name === 'Connected category'), 'Connected category was not published');
 
+    await mark('checking the PWA upgrade');
     const app = iframe.contentWindow;
     await waitFor(() => app.navigator.serviceWorker.controller, 'Service worker did not take control');
     const manifest = await (await browser.fetch('/web/manifest.webmanifest')).json();
@@ -148,11 +180,13 @@ export async function verifyWebUi() {
     click('#editor [data-close]');
     const reloaded = new Promise(resolve => iframe.addEventListener('load', resolve, { once: true }));
     click('#update-app');
+    await mark('waiting for the updated page to reload');
     await reloaded;
     await waitFor(() => rows().includes('Connected sample'), 'Refreshing to update lost the workspace');
     check(!!find('#create-category') && find('#update-app').hidden, 'Reload did not show the current build');
     const updateCheck = 'An updated Web build activates without closing open editors and offers a reload';
 
+    await mark('reopening the app without its server');
     await browser.fetch('/web-test-offline', { method: 'POST' });
     check((await browser.fetch('/web/index.html')).status === 503, 'Test server still serves the app network resources');
     await load();
@@ -165,8 +199,105 @@ export async function verifyWebUi() {
     await waitFor(() => rows().includes('Local sample'), 'Switching profile lost offline work');
     check(!rows().includes('Connected sample'), 'GitHub profile leaked into local workspace');
     check(categoryOption()?.value === localCategoryId, 'Local category did not survive reopen');
+    value('#saved-view', localScheduleId);
+    change('#saved-view');
+    check(find('.gantt-bar[data-kind="project"]') && rows().includes('Local sample') && !rows().includes('Child of promoted item'),
+      'Saved Gantt did not retain its layout and filters offline after reopening');
+    click('#remove-view');
+    await waitFor(() => ![...find('#saved-view').options].some(option => option.value === localScheduleId),
+      'Saved view was not removed');
+    click('#clear-view');
+    click('#toggle-gantt');
+    click('[data-view="all"]');
+    value('#category', '');
+    change('#category');
+    const savedCheck = 'Saved views persist offline per workspace and can be removed';
     const categoryCheck = 'Category creation validates names, supports assignment and filters, and queues connected changes';
-    return [localCheck, categoryCheck, promotionCheck, updateCheck, 'Web pulls and publishes using a session token and preserves separate profiles after reload',
+    await mark('checking offline everyday editing');
+    click('#manage-fields');
+    for (const [name, type] of [['Cost', 'number'], ['Reviewed', 'boolean'], ['Review date', 'date'], ['Reference', 'text']]) {
+      value('#field-form [name="name"]', name);
+      value('#field-form [name="type"]', type);
+      submit('#field-form');
+      await waitFor(() => find('#field-definitions').textContent.includes(name), 'Custom field definition was not stored');
+    }
+    click('#field-editor [data-close]');
+    const openItem = title => [...iframe.contentDocument.querySelectorAll('#items button')]
+      .find(button => button.querySelector('strong').textContent === title).click();
+    const fieldRow = name => [...iframe.contentDocument.querySelectorAll('.custom-field-row')]
+      .find(row => row.querySelector('label').firstChild.textContent === name);
+    function setField(name, mode, text) {
+      const row = fieldRow(name);
+      row.querySelector('[data-mode]').value = mode;
+      row.querySelector('[data-mode]').dispatchEvent(new iframe.contentWindow.Event('change'));
+      if (text !== undefined) row.querySelector('[data-value]').value = text;
+    }
+
+    openItem('Local sample');
+    find('#item-fields').open = true;
+    setField('Cost', 'value', '0');
+    setField('Reviewed', 'value', 'false');
+    setField('Review date', 'value', '2028-02-29');
+    setField('Reference', 'empty');
+    submit('#item-form');
+    await waitFor(() => !find('#editor').open, 'Attached field values were not saved');
+    openItem('Local sample');
+    check(fieldRow('Cost').querySelector('[data-value]').value === '0' &&
+      fieldRow('Reviewed').querySelector('[data-value]').value === 'false' &&
+      fieldRow('Review date').querySelector('[data-value]').value === '2028-02-29' &&
+      fieldRow('Reference').querySelector('[data-mode]').value === 'empty', 'Typed fields changed on reopen');
+    setField('Cost', 'detached');
+    value('#item-form [name="title"]', 'Unsaved item title');
+    click('#open-comments');
+    value('#comment-form [name="body"]', '  A <literal> note  ');
+    submit('#comment-form');
+    await waitFor(() => find('#comment-list').textContent.includes('A <literal> note'), 'Comment was not saved as text');
+    click('#comment-editor [data-close]');
+    check(find('#item-form [name="title"]').value === 'Unsaved item title', 'Posting a comment discarded the item draft');
+    value('#item-form [name="title"]', 'Local sample');
+    submit('#item-form');
+    await waitFor(() => !find('#editor').open, 'Detachment was not saved');
+    openItem('Local sample');
+    check(fieldRow('Cost').querySelector('[data-mode]').value === 'detached', 'Field remained attached');
+    click('#open-comments');
+    check(find('#comment-list').textContent.includes('A <literal> note'), 'Comment was lost after closing');
+    click('#comment-editor [data-close]');
+    click('#remove-item');
+    check(find('#removal-description').textContent.includes('1 comment'), 'Removal preview omitted the comment count');
+    submit('#removal-form');
+    await waitFor(() => find('#removal-error').textContent.includes('children'), 'Project with children could be removed');
+    click('#removal-editor [data-close]');
+    click('#editor [data-close]');
+
+    value('#category', localCategoryId);
+    find('#category').dispatchEvent(new iframe.contentWindow.Event('change'));
+    click('#rename-category');
+    value('#category-form [name="name"]', 'Renamed local category');
+    submit('#category-form');
+    await waitFor(() => !find('#category-editor').open && rows().includes('Renamed local category'), 'Rename broke item association');
+    check(find('#category').value === localCategoryId, 'Rename changed the category ID');
+    click('#remove-category');
+    submit('#removal-form');
+    await waitFor(() => find('#removal-error').textContent.includes('uncategorize'), 'Used category could be removed');
+    click('#removal-editor [data-close]');
+    value('#category', '');
+    find('#category').dispatchEvent(new iframe.contentWindow.Event('change'));
+    openItem('Child of promoted item');
+    click('#remove-item');
+    submit('#removal-form');
+    await waitFor(() => !rows().includes('Child of promoted item'), 'Child removal was not saved');
+    openItem('Local sample');
+    click('#remove-item');
+    submit('#removal-form');
+    await waitFor(() => !rows().includes('Local sample'), 'Leaf project removal was not saved');
+    value('#category', localCategoryId);
+    find('#category').dispatchEvent(new iframe.contentWindow.Event('change'));
+    click('#remove-category');
+    submit('#removal-form');
+    await waitFor(() => ![...find('#category').options].some(option => option.value === localCategoryId), 'Unused category removal was not saved');
+
+    const editingCheck = 'Everyday editing stores typed fields, comments, stable category names and confirmed removals while offline';
+    return [localCheck, categoryCheck, promotionCheck, updateCheck, editingCheck, ganttCheck, savedCheck, 'Web pulls and publishes using a session token and preserves separate profiles after reload',
       conflictCheck, 'PWA opens the cached app and data when its server is unavailable'];
   } finally {
     iframe.remove();

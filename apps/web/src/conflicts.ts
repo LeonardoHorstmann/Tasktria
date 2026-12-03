@@ -5,6 +5,8 @@ function label(change: Change) {
   switch (change.entity) {
     case 'item': return change.value.title;
     case 'comment': return 'Comment';
+    case 'remove-item': return 'Remove work item';
+    case 'remove-category': return 'Remove category';
     default: return change.value.name;
   }
 }
@@ -19,6 +21,7 @@ function comparable(change: Change | null | undefined) {
 function readable(change: Change | null | undefined, fields: readonly string[]) {
   if (change === undefined) return 'This option would make the workspace invalid.';
   if (change === null) return 'No record';
+  if (change.entity === 'remove-item' || change.entity === 'remove-category') return label(change);
   const values = comparable(change);
   return fields.map(field => {
     const value = values[field];
@@ -43,7 +46,9 @@ export function renderConflicts(
     const article = document.createElement('article');
     article.className = 'conflict';
     const heading = document.createElement('h3');
-    heading.textContent = label(review.local);
+    heading.textContent = review.local.entity.startsWith('remove-') && review.base
+      ? label(review.local) + ' · ' + label(review.base)
+      : label(review.local);
     const reason = document.createElement('p');
     reason.textContent = review.reason;
     const previews = document.createElement('div');

@@ -1,9 +1,9 @@
 // Synthetic transport with atomic revision and receipt updates. All data stays in memory.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyState, resolveConflict, SyncSession, synchronizeOnce } from '../packages/core/dist/index.js';
+import { emptyState, removeItem, resolveConflict, SyncSession, synchronizeOnce } from '../packages/core/dist/index.js';
 import { SqliteStore } from '../packages/local-node/dist/index.js';
-import { item } from './fixtures.mjs';
+import { id, item } from './fixtures.mjs';
 
 function device(t) {
   const store = new SqliteStore(':memory:');
@@ -31,6 +31,48 @@ function remote() {
 
 const create = (store, n) => store.commit(() => ({ entity: 'item', value: item(n) }));
 const rename = (store, title) => store.commit(state => ({ entity: 'item', value: { ...state.items[0], title } }));
+
+const patchItem = (store, number, patch) => store.commit(state => ({
+  entity: 'item', value: { ...state.items.find(row => row.id === id(number)), ...patch },
+}));
+
+test('sync preserves dependencies and start dates across independent edits and compares dependency contents', async t => {
+  const a = device(t), b = device(t), shared = remote();
+  for (const number of [1, 2, 3]) await create(a, number);
+  await patchItem(a, 1, { dependencyIds: [id(2)] });
+  await synchronizeOnce(a, shared);
+  await synchronizeOnce(b, shared);
+  await patchItem(a, 1, { dependencyIds: [id(3), id(2)] });
+  await patchItem(b, 1, { startDate: '2028-02-29' });
+  await synchronizeOnce(a, shared);
+  assert.deepEqual(await synchronizeOnce(b, shared), { kind: 'current' });
+  const [saved] = (await shared.pull()).state.items;
+  assert.deepEqual(saved.dependencyIds, [id(2), id(3)]);
+  assert.equal(saved.startDate, '2028-02-29');
+  await synchronizeOnce(a, shared);
+  await patchItem(a, 1, { dependencyIds: [id(3)] });
+  await patchItem(b, 1, { dependencyIds: [id(2)] });
+  await synchronizeOnce(a, shared);
+  assert.equal((await synchronizeOnce(b, shared)).kind, 'conflict');
+  assert.deepEqual((await b.checkpoint()).reviews[0].outcomes.local.value.dependencyIds, [id(2)]);
+});
+
+test('sync retains pending work if two valid offline links would form a dependency cycle', async t => {
+  const a = device(t), b = device(t), shared = remote();
+  await create(a, 1);
+  await create(a, 2);
+  await synchronizeOnce(a, shared);
+  await synchronizeOnce(b, shared);
+  await patchItem(a, 1, { dependencyIds: [id(2)] });
+  const second = await patchItem(b, 2, { dependencyIds: [id(1)] });
+  await synchronizeOnce(a, shared);
+  const result = await synchronizeOnce(b, shared);
+  assert.equal(result.kind, 'conflict');
+  assert.match(result.reason, /cycle/);
+  assert.equal((await b.checkpoint()).reviews[0].outcomes.local, undefined);
+  assert.deepEqual(await b.pending(), [second]);
+  assert.equal((await shared.pull()).state.items[1].dependencyIds, undefined);
+});
 
 test('independent offline creates merge and a second device can pull them', async t => {
   const a = device(t), b = device(t), shared = remote();
@@ -359,4 +401,66 @@ test('a concurrent edit prevents an old checkpoint from installing a conflict re
   assert.equal((await b.checkpoint()).reviews.length, 0);
   assert.equal((await b.pending()).length, 2);
   assert.equal((await synchronizeOnce(b, shared)).kind, 'conflict');
+});
+
+const commentChange = (n, itemId, body) => ({
+  entity: 'comment', value: { id: id(n), itemId, body, createdAt: '2028-01-01T10:00:00Z' },
+});
+
+test('removing a leaf item publishes the whole change and concurrent duplicate removals converge', async t => {
+  const a = device(t), b = device(t), shared = remote();
+  await create(a, 1);
+  await create(a, 2);
+  await a.commit(() => commentChange(3, id(1), 'Reviewed note'));
+  await a.commit(() => commentChange(4, id(2), 'Preserved note'));
+  await synchronizeOnce(a, shared);
+  await synchronizeOnce(b, shared);
+  const first = await a.commit(state => removeItem(state, id(1)));
+  const second = await b.commit(state => removeItem(state, id(1)));
+  assert.equal(first.previous.value.id, id(1));
+  assert.equal(first.change.value.comments.length, 1);
+  assert.deepEqual(await synchronizeOnce(a, shared), { kind: 'current' });
+  assert.deepEqual(await synchronizeOnce(b, shared), { kind: 'current' });
+  const remoteState = await shared.pull();
+  assert.deepEqual(remoteState.state.items.map(row => row.id), [id(2)]);
+  assert.deepEqual(remoteState.state.comments.map(row => row.id), [id(4)]);
+  assert.ok(remoteState.receipts.includes(first.id) && remoteState.receipts.includes(second.id));
+});
+
+test('an offline removal cannot erase a comment added on another device', async t => {
+  const a = device(t), b = device(t), shared = remote();
+  await create(a, 1);
+  await synchronizeOnce(a, shared);
+  await synchronizeOnce(b, shared);
+  const removal = await a.commit(state => removeItem(state, id(1)));
+  await b.commit(() => commentChange(2, id(1), 'Added elsewhere'));
+  await synchronizeOnce(b, shared);
+  const conflict = await synchronizeOnce(a, shared);
+  assert.equal(conflict.kind, 'conflict');
+  assert.equal(conflict.operationId, removal.id);
+  assert.match(conflict.reason, /Comments changed/);
+  const [review] = (await a.checkpoint()).reviews;
+  assert.equal(review.outcomes.local, undefined);
+  await assert.rejects(resolveConflict(a, review.id, 'local'), /constraint/);
+  await resolveConflict(a, review.id, 'remote');
+  assert.deepEqual(await synchronizeOnce(a, shared), { kind: 'current' });
+  assert.equal((await a.read()).comments[0].body, 'Added elsewhere');
+});
+
+test('a category removal cannot discard an assignment made on another device', async t => {
+  const a = device(t), b = device(t), shared = remote();
+  await a.commit(() => ({ entity: 'category', value: { id: id(1), name: 'Sample category' } }));
+  await synchronizeOnce(a, shared);
+  await synchronizeOnce(b, shared);
+  const removal = await a.commit(() => ({ entity: 'remove-category', value: { id: id(1) } }));
+  await b.commit(() => ({ entity: 'item', value: item(2, { categoryId: id(1) }) }));
+  await synchronizeOnce(b, shared);
+  const conflict = await synchronizeOnce(a, shared);
+  assert.equal(conflict.kind, 'conflict');
+  assert.equal(conflict.operationId, removal.id);
+  assert.match(conflict.reason, /uncategorize/);
+  const [review] = (await a.checkpoint()).reviews;
+  assert.equal(review.outcomes.local, undefined);
+  assert.equal(review.outcomes.remote.value.id, id(1));
+  assert.equal((await shared.pull()).state.items[0].categoryId, id(1));
 });

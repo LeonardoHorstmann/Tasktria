@@ -116,6 +116,39 @@ test('concurrent CLI processes preserve independent edits to the same entity', a
   assert.equal((await cli(directory, 'sync', 'status')).pending, 5);
 });
 
+test('CLI edits schedules and reopens a saved filtered Gantt without adding sync operations', async t => {
+  const directory = temporary(t);
+  const project = await cli(directory, 'add', 'Research', '--kind', 'project');
+  const blocker = await cli(directory, 'add', 'Approval', '--kind', 'project', '--deadline', '2027-01-01');
+  const task = await cli(directory, 'add', 'Review', '--parent', project.id, '--depends-on', blocker.id,
+    '--start-date', '2028-02-29', '--deadline', '2028-03-03');
+  assert.deepEqual((await cli(directory, 'show', project.id)).schedule,
+    { startDate: '2028-02-29', deadline: '2028-03-03', unfinishedDependencyIds: [] });
+  assert.deepEqual((await cli(directory, 'all', '--where', 'dependencyBlocked = true')).map(row => row.id), [task.id]);
+  const saved = await cli(directory, 'view', 'save', 'Reviews', '--gantt', '--where', 'startDate >= 2028-02-29',
+    '--sort', 'kind', '--group', 'parentId');
+  assert.equal(saved.preset.layout, 'gantt');
+  await assert.rejects(cli(directory, 'view', 'save', 'reviews'), /already exists/i);
+  assert.deepEqual(await cli(directory, 'view', 'list'), [saved]);
+  const plot = await cli(directory, 'view', 'run', 'REVIEWS', '--json');
+  assert.deepEqual(plot.rows.map(row => row.item.id), [task.id, project.id]);
+  assert.deepEqual(plot.groups.map(group => group.label), ['Research', 'No parent project']);
+  assert.equal(plot.range.startDate, '2028-02-29');
+  const { stdout } = await run(join(root, 'bin/tasktria'),
+    ['--data-dir', directory, 'gantt', '--where', 'dependencyBlocked = true'], { cwd: tmpdir() });
+  assert.match(stdout, /\|=+\| Review .*waiting for Approval/);
+  assert.doesNotMatch(stdout, /2027-01-01/);
+  await cli(directory, 'view', 'remove', saved.id);
+  assert.deepEqual(await cli(directory, 'view', 'list'), []);
+  await assert.rejects(cli(directory, 'remove', blocker.id, '--confirm'), /dependents/);
+  assert.equal((await cli(directory, 'sync', 'status')).pending, 3);
+  await cli(directory, 'edit', task.id, '--start-date', '-', '--depends-on', '-');
+  const cleared = await cli(directory, 'show', task.id);
+  assert.equal(cleared.startDate, undefined);
+  assert.equal(cleared.dependencyIds, undefined);
+  await cli(directory, 'remove', blocker.id, '--confirm');
+});
+
 test('CLI help works without storage and from a different working directory', async t => {
   const directory = join(temporary(t), 'absent');
   const { stdout } = await run(join(root, 'bin/tasktria'), ['--data-dir', directory, '--help'], { cwd: tmpdir() });
@@ -163,4 +196,31 @@ test('CLI inspects a durable review and stages a choice across process restarts'
   } finally { reopened.close(); }
   assert.deepEqual(await cli(directory, 'sync', 'conflicts'), []);
   assert.deepEqual(await cli(directory, 'all'), [incoming]);
+});
+
+test('CLI keeps references on rename and guards confirmed removal of work and categories', async t => {
+  const directory = temporary(t);
+  const category = await cli(directory, 'category', 'add', 'Example category');
+  const project = await cli(directory, 'add', 'Project', '--kind', 'project', '--category', category.id);
+  const task = await cli(directory, 'add', 'Child', '--parent', project.id);
+  await cli(directory, 'comment', task.id, 'First note');
+  const renamed = await cli(directory, 'category', 'rename', category.id, 'Renamed category');
+  assert.equal(renamed.id, category.id);
+  assert.equal((await cli(directory, 'all', '--category', 'Renamed category'))[0].id, project.id);
+  await assert.rejects(cli(directory, 'remove', task.id), /--confirm/);
+  await assert.rejects(cli(directory, 'category', 'remove', category.id, '--confirm'), /uncategorize/);
+  await assert.rejects(cli(directory, 'remove', project.id, '--confirm'), /children/);
+  await cli(directory, 'remove', task.id, '--confirm');
+  await cli(directory, 'remove', project.id, '--confirm');
+  await cli(directory, 'category', 'remove', category.id, '--confirm');
+  assert.deepEqual(await cli(directory, 'all'), []);
+  const store = new SqliteStore(dataFile(root, directory));
+  try {
+    const { comments, categories } = await store.read();
+    assert.deepEqual(comments, []);
+    assert.deepEqual(categories, []);
+    const queue = await store.pending();
+    const removal = queue.find(op => op.change.entity === 'remove-item' && op.change.value.id === task.id);
+    assert.equal(removal.change.value.comments[0].body, 'First note');
+  } finally { store.close(); }
 });

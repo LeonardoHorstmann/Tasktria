@@ -36,6 +36,7 @@
         <button type="button" data-view="late">Late</button>
       </nav>
       <div class="sidebar-footer">
+        <button type="button" class="secondary" id="manage-fields" disabled>Custom fields</button>
         <button type="button" class="secondary" id="connection">GitHub settings</button>
         <button type="button" class="secondary" id="update-app" hidden>Reload to update</button>
         <p id="sync-status" role="status">Opening workspace…</p>
@@ -51,16 +52,52 @@
         <label for="category">Category</label>
         <select id="category"><option value="">All categories</option></select>
         <button type="button" class="secondary" id="create-category" disabled>New category</button>
+        <button type="button" class="secondary" id="rename-category" hidden>Rename category</button>
+        <button type="button" class="secondary" id="remove-category" hidden>Remove category</button>
         <label for="days" id="days-label" hidden>Deadline</label>
         <select id="days" hidden>
           <option value="">All deadlines</option>
           <option value="3">Next 3 days</option>
           <option value="7">Next 7 days</option>
         </select>
+        <button class="secondary" type="button" id="toggle-gantt" aria-pressed="false">Gantt</button>
       </div>
+      <details class="view-controls">
+        <summary>Filters, sort &amp; group</summary>
+        <form id="view-filters">
+          <div class="view-inputs">
+            <label>Filter field<select id="filter-field"></select></label>
+            <label>Comparison<select id="filter-operator">
+              <option>=</option><option>!=</option><option>&lt;</option><option>&lt;=</option>
+              <option>&gt;</option><option>&gt;=</option>
+            </select></label>
+            <label>Value<input id="filter-value" autocomplete="off"></label>
+            <button type="button" class="secondary" id="filter-add">Add condition</button>
+          </div>
+          <label>Filter expression<input id="filter-expression" autocomplete="off" placeholder='Example: execution = ongoing'></label>
+          <div class="view-inputs">
+            <label>Sort by<select id="sort-field"></select></label>
+            <label>Direction<select id="sort-direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
+            <label>Group by<select id="group-field"></select></label>
+          </div>
+          <div class="view-actions">
+            <button class="primary" type="submit">Apply</button>
+            <button type="button" class="secondary" id="clear-view">Clear</button>
+          </div>
+        </form>
+        <form id="save-view">
+          <div class="view-inputs">
+            <label>Saved views<select id="saved-view"></select></label>
+            <button type="button" class="secondary" id="remove-view" disabled>Remove view</button>
+            <label>View name<input id="view-name" autocomplete="off" required></label>
+            <button type="submit" class="secondary">Save view</button>
+          </div>
+        </form>
+      </details>
+      <p id="view-error" class="error" role="alert"></p>
       <p id="workspace-error" class="error" role="alert"></p>
       <div class="worklist">
-        <div class="list-heading" aria-hidden="true"><span>Work item</span><span>Execution</span><span>Deadline</span></div>
+        <div class="list-heading" id="list-heading" aria-hidden="true"><span>Work item</span><span>Execution</span><span>Deadline</span></div>
         <ul id="items" aria-label="Work items"></ul>
         <p id="empty">Loading work items…</p>
       </div>
@@ -76,16 +113,29 @@
         <label>Category<select name="categoryId"></select></label>
         <label>Execution<select name="execution"></select></label>
         <label>Overall<select name="overall"></select></label>
+        <label>Start date<input type="date" name="startDate"></label>
         <label>Deadline<input type="date" name="deadline"></label>
         <label>Importance<select name="importance"></select></label>
         <label>Estimated hours<input type="number" min="0" step="any" name="estimatedHours"></label>
         <label>Parent project<select name="parentId"></select></label>
       </div>
       <label>Description<textarea name="description" rows="3"></textarea></label>
+      <p id="project-schedule" class="aux" hidden></p>
+      <details id="item-dependencies">
+        <summary>Dependencies</summary>
+        <p class="aux">Select the work items that must finish first. Projects can only depend on projects.</p>
+        <div id="dependency-list"></div>
+      </details>
+      <details id="item-fields">
+        <summary>Custom fields</summary>
+        <div id="item-field-list"></div>
+      </details>
       <p id="editor-error" class="error" role="alert"></p>
       <footer>
         <button class="primary" id="save-item" type="submit">Save item</button>
         <button class="secondary" id="promote-item" type="submit" hidden>Promote to project</button>
+        <button class="secondary" id="open-comments" type="button" hidden>Comments</button>
+        <button class="secondary" id="remove-item" type="button" hidden>Remove item</button>
       </footer>
     </form>
   </dialog>
@@ -96,6 +146,40 @@
       <label>Category name<input name="name" required autofocus></label>
       <p id="category-error" class="error" role="alert"></p>
       <footer><button class="primary" type="submit">Save category</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="removal-editor" aria-labelledby="removal-title">
+    <form id="removal-form">
+      <h2 id="removal-title">Remove item</h2>
+      <p id="removal-description"></p>
+      <p id="removal-error" class="error" role="alert"></p>
+      <footer>
+        <button type="button" class="secondary" data-close autofocus>Cancel</button>
+        <button type="submit" class="danger">Remove permanently</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="comment-editor" aria-labelledby="comments-title">
+    <header class="modal-heading"><h2 id="comments-title">Comments</h2><button type="button" class="secondary" data-close>Close</button></header>
+    <p id="comment-item-title" class="aux"></p>
+    <ul id="comment-list"></ul>
+    <form id="comment-form">
+      <label>New comment<textarea name="body" rows="3" required></textarea></label>
+      <p id="comment-error" class="error" role="alert"></p>
+      <footer><button class="primary" type="submit">Post comment</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="field-editor" aria-labelledby="field-title">
+    <header class="modal-heading"><h2 id="field-title">Custom fields</h2><button type="button" class="secondary" data-close>Close</button></header>
+    <ul id="field-definitions"></ul>
+    <form id="field-form">
+      <label>Field name<input name="name" required></label>
+      <label>Type<select name="type"></select></label>
+      <p id="field-error" class="error" role="alert"></p>
+      <footer><button class="primary" type="submit">Create field</button></footer>
     </form>
   </dialog>
 

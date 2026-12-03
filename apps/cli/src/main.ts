@@ -5,11 +5,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Command, Option } from 'commander';
 import {
-  createWorkItem, resolveConflict, sides, type Side, executions, fieldTypes, importances, itemSchema, overallStatuses, parseFieldValue, query,
-  type State, type WorkItem,
+  builtInViews, createWorkItem, executeView, executions, fieldTypes, importances, itemSchema, overallStatuses, parseFieldValue, removeItem,
+  resolveConflict, sides, type Side, type State, type ViewPreset, type WorkItem,
+  workSchedules,
 } from '@tasktria/core';
 import { dataFile, SqliteStore } from '@tasktria/local-node';
 import { addConnectionCommands, targetOf, trySync } from './connection.js';
+import { printTimeline } from './gantt.js';
 
 const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const program = new Command().name('tasktria').description('Tasktria local task and project manager').version(`Tasktria ${version}`);
@@ -56,23 +58,29 @@ function itemOptions(command: Command) {
     .option('--description <text>')
     .option('--category <name-or-id>', 'category, or - to clear')
     .option('--parent <id>', 'parent project, or - to clear')
+    .option('--start-date <date>', 'YYYY-MM-DD, or - to clear')
     .option('--deadline <date>', 'YYYY-MM-DD, or - to clear')
+    .option('--depends-on <ids>', 'comma-separated predecessor IDs, or - to clear')
     .option('--estimated-hours <hours>', 'nonnegative number, or - to clear');
 }
 
 type ItemOptions = Partial<Pick<WorkItem, 'kind' | 'execution' | 'overall' | 'importance' | 'description'>> & {
   category?: string;
   parent?: string;
+  startDate?: string;
   deadline?: string;
+  dependsOn?: string;
   estimatedHours?: string;
 };
 
 function editItem(state: State, item: WorkItem, options: ItemOptions): WorkItem {
-  const { category, parent, deadline, estimatedHours, ...properties } = options;
+  const { category, parent, startDate, deadline, dependsOn, estimatedHours, ...properties } = options;
   const updated = { ...item, ...properties };
   if (category !== undefined) updated.categoryId = category === '-' ? undefined : lookup(state.categories, category).id;
   if (parent !== undefined) updated.parentId = parent === '-' ? undefined : parent;
+  if (startDate !== undefined) updated.startDate = startDate === '-' ? undefined : startDate;
   if (deadline !== undefined) updated.deadline = deadline === '-' ? undefined : deadline;
+  if (dependsOn !== undefined) updated.dependencyIds = dependsOn === '-' ? undefined : dependsOn.split(',').map(id => id.trim());
   if (estimatedHours !== undefined) {
     updated.estimatedHours = estimatedHours === '-' ? undefined : Number(parseFieldValue('number', estimatedHours));
   }
@@ -86,6 +94,20 @@ category.command('add <name>').action(async (name: string) => {
   })), 'after');
   emit(operation.change.value);
 });
+category.command('rename <name-or-id> <new-name>').action(async (categoryKey: string, name: string) => {
+  const operation = await withStore(store => store.commit(state => ({
+    entity: 'category', value: { ...lookup(state.categories, categoryKey), name },
+  })), 'after');
+  emit(operation.change.value);
+});
+category.command('remove <name-or-id>').description('Remove an unused category')
+  .requiredOption('--confirm', 'confirm permanent removal')
+  .action(async (categoryKey: string) => {
+    const operation = await withStore(store => store.commit(state => ({
+      entity: 'remove-category', value: { id: lookup(state.categories, categoryKey).id },
+    })), 'after');
+    emit({ removed: operation.change.value.id });
+  });
 category.command('list').action(async () => emit((await withStore(store => store.read(), 'before')).categories));
 
 itemOptions(program.command('add <title>').description('Create a task or project')).action(async (title: string, options: ItemOptions) => {
@@ -106,9 +128,17 @@ itemOptions(program.command('edit <id>').description('Edit a task or project'))
     emit(operation.change.value);
   });
 
+program.command('remove <id>').description('Remove a task or leaf project and its comments')
+  .requiredOption('--confirm', 'confirm permanent removal of the item and comments')
+  .action(async (id: string) => {
+    const operation = await withStore(store => store.commit(state => removeItem(state, getItem(state, id).id)), 'after');
+    emit({ removed: operation.change.value.id });
+  });
+
 program.command('show <id>').description('Show a task or project with comments').action(async (id: string) => {
   const state = await withStore(store => store.read(), 'before');
-  emit({ ...getItem(state, id), comments: state.comments.filter(comment => comment.itemId === id) });
+  const item = getItem(state, id);
+  emit({ ...item, schedule: workSchedules(state.items).get(id), comments: state.comments.filter(comment => comment.itemId === id) });
 });
 
 program.command('comment <id> <text>').action(async (id: string, body: string) => {
@@ -156,20 +186,94 @@ function localDate(date: Date): string {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-for (const name of ['all', 'list', 'soon', 'ongoing', 'late'] as const) {
-  const command = program.command(name).option('--category <name-or-id>').option('--where <expression>');
+type ViewOptions = {
+  base?: ViewPreset['view'];
+  category?: string;
+  where?: string;
+  days?: '3' | '7';
+  sort?: string;
+  direction?: ViewPreset['sortDirection'];
+  group?: string;
+  gantt?: boolean;
+  json?: boolean;
+};
+
+function viewOptions(command: Command) {
+  return command.option('--category <name-or-id>').option('--where <expression>')
+    .option('--sort <field>', 'sort by a built-in field or custom.<field-id>')
+    .addOption(new Option('--direction <direction>', 'sort direction').choices(['asc', 'desc']))
+    .option('--group <field>', 'group by a built-in field or custom.<field-id>');
+}
+
+function makePreset(state: State, view: ViewPreset['view'], options: ViewOptions): ViewPreset {
+  return {
+    view,
+    categoryId: options.category === undefined ? undefined : lookup(state.categories, options.category).id,
+    where: options.where,
+    days: options.days === undefined ? undefined : options.days === '3' ? 3 : 7,
+    sortBy: options.sort,
+    sortDirection: options.direction,
+    groupBy: options.group,
+    layout: options.gantt ? 'gantt' : undefined,
+  };
+}
+
+function runView(state: State, preset: ViewPreset, json = false) {
+  const result = executeView(state, preset, localDate(new Date()));
+  if (!result.timeline) emit(result.groups ?? result.items);
+  else if (json) emit({ ...result.timeline, groups: result.groups?.map(({ label, value, items }) => ({
+    label, value, itemIds: items.map(item => item.id),
+  })) });
+  else printTimeline(result.timeline, result.groups, state.items);
+}
+
+for (const name of [...builtInViews, 'list'] as const) {
+  const command = viewOptions(program.command(name));
   if (name === 'soon') command.addOption(new Option('--days <days>').choices(['3', '7']));
-  command.action(async (options: { category?: string; where?: string; days?: '3' | '7' }) => {
+  command.action(async (options: ViewOptions) => {
     const state = await withStore(store => store.read(), 'before');
-    emit(query(state, {
-      view: name === 'list' ? 'all' : name,
-      today: localDate(new Date()),
-      ...(options.category !== undefined && { categoryId: lookup(state.categories, options.category).id }),
-      ...(options.where !== undefined && { where: options.where }),
-      ...(options.days !== undefined && { days: options.days === '3' ? 3 : 7 }),
-    }));
+    runView(state, makePreset(state, name === 'list' ? 'all' : name, options));
   });
 }
+
+function withBaseView(command: Command) {
+  return viewOptions(command)
+    .addOption(new Option('--base <view>', 'built-in view').choices([...builtInViews]).default('all'))
+    .addOption(new Option('--days <days>', 'deadline window for Finishing Soon').choices(['3', '7']));
+}
+
+withBaseView(program.command('gantt').description('Plot the filtered schedule'))
+  .option('--json', 'emit timeline data as JSON').action(async (options: ViewOptions) => {
+    const state = await withStore(store => store.read(), 'before');
+    runView(state, makePreset(state, options.base, { ...options, gantt: true }), options.json);
+  });
+
+const views = program.command('view').description('Manage saved views for this local workspace');
+withBaseView(views.command('save <name>'))
+  .option('--gantt', 'save as a Gantt view')
+  .action(async (name: string, options: ViewOptions) => {
+    emit(await withStore(async store => {
+      const state = await store.read();
+      const preset = makePreset(state, options.base, options);
+      executeView(state, preset, localDate(new Date()));
+      return store.saveView({ id: randomUUID(), name, preset });
+    }, 'before'));
+  });
+views.command('list').action(async () => emit(await withStore(store => store.listViews())));
+views.command('run <name-or-id>').option('--json', 'emit a Gantt timeline as JSON')
+  .action(async (key: string, options: ViewOptions) => {
+  await withStore(async store => {
+    const saved = lookup(await store.listViews(), key);
+    runView(await store.read(), saved.preset, options.json);
+  }, 'before');
+});
+views.command('remove <name-or-id>').action(async (key: string) => {
+  emit(await withStore(async store => {
+    const saved = lookup(await store.listViews(), key);
+    await store.removeView(saved.id);
+    return { id: saved.id };
+  }));
+});
 
 const sync = program.command('sync').description('Inspect synchronization and resolve queued conflicts');
 sync.command('status').description('Show the local queue and connection settings').action(async () => {

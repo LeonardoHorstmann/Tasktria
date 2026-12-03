@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyChange, compileFilter, emptyState, query, validateState } from '../packages/core/dist/index.js';
+import { applyChange, compileFilter, emptyState, executeView, query, removeItem, validateState, workSchedules } from '../packages/core/dist/index.js';
 import { fixture, id, item } from './fixtures.mjs';
 
 test('tasks and nested projects use the same schema and independent statuses', () => {
@@ -101,4 +101,81 @@ test('date fields, booleans and explicit null values distinguish attached from a
 test('deadline presets include deadlines at the end of the supported calendar range', () => {
   const state = { ...emptyState(), items: [item(1, { deadline: '9999-12-31' })] };
   assert.equal(query(state, { view: 'soon', today: '9999-12-30', days: 7 }).length, 1);
+});
+
+test('typed sorting and grouping preserve zero, explicit null, and absent values', () => {
+  const state = fixture();
+  state.items[2].customFields[id(200)] = 0;
+  state.items[3].customFields[id(200)] = null;
+  const field = 'custom.' + id(200);
+  const { items, groups } = executeView(state, { sortBy: field, sortDirection: 'desc', groupBy: field }, '2028-02-27');
+  assert.deepEqual(items.slice(0, 3).map(row => row.id), [2, 3, 4].map(id));
+  assert.deepEqual(groups.map(group => [group.label, group.value]), [
+    ['0', 0], ['10', 10], ['No value', null], ['Not set', undefined],
+  ]);
+  assert.deepEqual(executeView(state, { groupBy: 'categoryId' }, '2028-02-27').groups.map(group => group.label),
+    ['Sample category', 'Uncategorized']);
+  assert.throws(() => executeView(state, { categoryId: id(999) }, '2028-02-27'), /no longer exists/);
+});
+
+test('project bounds include all descendants and explicit dates override each bound separately', () => {
+  const items = [
+    item(1, { kind: 'project' }),
+    item(2, { kind: 'project', parentId: id(1), startDate: '2028-03-02' }),
+    item(3, { parentId: id(2), startDate: '2028-02-28', deadline: '2028-03-06' }),
+    item(4, { parentId: id(1), deadline: '2028-03-10' }),
+    item(5, { kind: 'project', parentId: id(1), deadline: '2028-03-07' }),
+  ];
+  const state = validateState({ ...emptyState(), items });
+  const schedules = workSchedules(state.items);
+  assert.deepEqual(schedules.get(id(1)), { startDate: '2028-02-28', deadline: '2028-03-10', unfinishedDependencyIds: [] });
+  assert.deepEqual(schedules.get(id(2)), { startDate: '2028-03-02', deadline: '2028-03-06', unfinishedDependencyIds: [] });
+  assert.equal(state.items[0].startDate, undefined);
+  assert.deepEqual(query(state, { view: 'soon', days: 3, today: '2028-03-07', where: 'kind = project AND startDate < 2028-03-01' })
+    .map(row => row.id), [id(1)]);
+});
+
+test('dependency validation rejects missing, duplicate, self, cyclic, and invalid project links', () => {
+  const state = validateState({ ...emptyState(), items: [
+    item(1, { kind: 'project', dependencyIds: [id(2)] }), item(2, { kind: 'project' }),
+    item(3, { dependencyIds: [id(2), id(4)] }), item(4),
+  ] });
+  const change = (index, patch) => ({ entity: 'item', value: { ...state.items[index], ...patch } });
+  for (const [index, dependencyIds, error] of [
+    [0, [id(999)], /existing/], [0, [id(2), id(2)], /unique/], [0, [id(1)], /itself/],
+    [1, [id(1)], /cycle/], [3, [id(3)], /cycle/], [0, [id(3)], /only depend on projects/],
+  ]) assert.throws(() => applyChange(state, change(index, { dependencyIds })), error);
+  assert.throws(() => applyChange(state, change(1, { kind: 'task' })), /only depend on projects/);
+  assert.throws(() => applyChange(state, removeItem(state, id(2))), /dependents/);
+  assert.throws(() => applyChange(state, change(3, { startDate: '2028-03-01', deadline: '2028-02-29' })), /on or before/);
+  assert.throws(() => applyChange(state, change(3, { startDate: '2028-02-30' })));
+  const done = applyChange(state, change(1, { execution: 'done' }));
+  assert.deepEqual(query(done, { today: '2028-03-07', where: 'dependencyBlocked = true' }).map(row => row.id), [id(3)]);
+  assert.deepEqual(workSchedules(done.items).get(id(3)).unfinishedDependencyIds, [id(4)]);
+});
+
+test('Gantt shares filters, grouping and sort, and plots date markers with a filtered domain', () => {
+  const state = validateState({ ...fixture(), items: [
+    item(1, { kind: 'project', categoryId: id(100) }),
+    item(2, { parentId: id(1), startDate: '2028-02-29', deadline: '2028-03-02' }),
+    item(3, { startDate: '2028-03-04', categoryId: id(100), dependencyIds: [id(2)] }),
+    item(4, { startDate: '1900-01-01', deadline: '2080-01-01' }),
+    item(5, { categoryId: id(100) }),
+  ] });
+  const { timeline } = executeView(state, {
+    layout: 'gantt', categoryId: id(100), sortBy: 'startDate', sortDirection: 'desc', groupBy: 'categoryId',
+  }, '2028-03-01');
+  assert.deepEqual(timeline.rows.map(row => row.item.id), [3, 1, 5].map(id));
+  assert.deepEqual(timeline.rows.map(row => row.bar), [
+    { offset: 0.8, width: 0.2, marker: true }, { offset: 0, width: 0.6, marker: false }, undefined,
+  ]);
+  assert.deepEqual(timeline.rows[0].unfinishedDependencyIds, [id(2)]);
+  assert.equal(timeline.range.days, 5);
+  assert.equal(timeline.range.startDate, '2028-02-29');
+  assert.equal(timeline.range.deadline, '2028-03-04');
+  assert.deepEqual(executeView(state, { layout: 'gantt', where: 'title = "Missing"' }, '2028-03-01').timeline.rows, []);
+  const inverted = applyChange(state, { entity: 'item', value: { ...state.items[0], startDate: '2028-03-07' } });
+  const row = executeView(inverted, { layout: 'gantt', where: 'kind = project' }, '2028-03-01').timeline.rows[0];
+  assert.equal(row.invalidRange, true);
+  assert.equal(row.bar, undefined);
 });

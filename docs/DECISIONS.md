@@ -15,7 +15,13 @@ These are reviewable defaults for the local terminal increment. The README and C
 - All includes closed and completed items. Ongoing selects open items whose execution is ongoing. Late selects open, unfinished items explicitly marked late or due before today. Viewing an overdue item leaves its execution status intact.
 - Finishing Soon includes open, unfinished items with deadlines, sorted earliest first. Without a window it includes overdue deadlines. The 3- and 7-day presets run from today through today plus that many calendar days, inclusive. Category selection checks the item's own category.
 - The filter grammar accepts native field names or `custom.<field-uuid>`, an operator and one value, optionally joined with AND. Double-quoted strings use JSON escaping. Comparison operators are =, !=, <, <=, > and >=. Enumerations and booleans support equality and inequality. Missing fields do not match comparisons. Explicit nulls can match the unquoted literal null. The implementation interprets data only and never executes a query as code.
-- Saved views, arbitrary sorting, grouping and additional field types require follow-on work. Confirm the defaults above against the intended specification before freezing the interchange format.
+- Sorting and grouping use typed values. Unset and explicitly null fields stay separate and appear after populated values. Category and parent groups display current names. Saved views are named recipes scoped to one local workspace. SQLite uses a dedicated table and IndexedDB uses a dedicated key. The recipe records filters and layout, and evaluates relative date windows when reopened.
+
+## Start dates, dependencies and Gantt
+
+- Start and deadline are independent, optional calendar dates. A project inherits each unset bound separately. The start is the earliest specified start in its descendants and the deadline is the latest specified deadline. Nested projects contribute their explicit dates and dates from all their descendants. An explicit bound overrides inheritance for the item where it is set. The effective schedule uses all workspace items before filtering, stays derived and is excluded from synchronization payloads.
+- Dependencies store stable predecessor IDs. A task may depend on either kind and a project may depend on another project. The graph rejects dangling links, duplicates, self-links and cycles. Remove incoming references before deleting a predecessor. A dependency is unfinished until its predecessor's execution is Done. Dependency status does not change execution values or move dates. Concurrent changes to the same dependency list require review when their values differ.
+- Gantt plots the effective schedule for the exact filtered results and keeps the selected sort and grouping. A single date is plotted as a marker. Undated items remain visible without a bar. A manually specified date can cross an inherited bound as descendants change. The chart flags that row and leaves the original dates available for editing. Dependency names and status are shown alongside the timeline. The Android build and Web app use the same chart implementation. The CLI offers a plain-text plot and a JSON representation.
 
 ## Local durability and portability
 
@@ -44,3 +50,9 @@ The first browser UI uses TypeScript ES modules, semantic HTML, and the supplied
 ## Android preview host
 
 Capacitor 8.6.3 packages the same Web build with an HTTPS localhost origin on Android. Token storage and launcher artwork use native Android APIs and resources. The web app uses IndexedDB for work and the shared GitHub adapter for synchronization. The locked Capacitor CLI generates the host from tracked JSON and Java or resource overlays. Generated wrappers and APKs are excluded from source history. The preview application ID is provisional until release identity and signing are established.
+
+## Removing work and categories
+
+Removal requires explicit confirmation. A project with children stays in place until the children are moved. A category in use stays in place until its items are reassigned or uncategorized. A removed task or leaf project can include its comments after the user reviews the count. The item and exactly the reviewed comments are removed together in the same local transaction as the queued operation.
+
+The queued removal retains the previous record and, for a work item, the reviewed comments. During synchronization a changed record triggers the normal review. New or changed comments, child links, dependency links, or category references block the removal. A user who keeps the remote copy can review the references and attempt removal again. A removal already reflected in the remote snapshot can be acknowledged safely. The GitHub snapshot format remains version 1. Update a client before opening its local database with new removal operations pending. [Scheduling-field compatibility](SYNC_PROTOCOL.md#scheduling-fields)

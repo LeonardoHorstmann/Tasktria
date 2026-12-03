@@ -22,23 +22,36 @@ export const itemSchema = z.strictObject({
   execution: z.enum(executions),
   overall: z.enum(overallStatuses),
   importance: z.enum(importances),
+  startDate: deadlineSchema.optional(),
   deadline: deadlineSchema.optional(),
+  dependencyIds: z.array(id).transform(ids => [...ids].sort()).optional(),
   estimatedHours: z.number().nonnegative().optional(),
   customFields: z.record(id, fieldValueSchema),
+}).refine(item => !item.startDate || !item.deadline || item.startDate <= item.deadline, {
+  message: 'Start date must be on or before the deadline', path: ['startDate'],
 });
 export const commentSchema = z.strictObject({ id, itemId: id, body: label, createdAt: z.iso.datetime() });
-export const changeSchema = z.discriminatedUnion('entity', [
+const recordChanges = [
   z.strictObject({ entity: z.literal('category'), value: categorySchema }),
   z.strictObject({ entity: z.literal('item'), value: itemSchema }),
   z.strictObject({ entity: z.literal('field'), value: fieldSchema }),
   z.strictObject({ entity: z.literal('comment'), value: commentSchema }),
+] as const;
+const recordChangeSchema = z.discriminatedUnion('entity', recordChanges);
+export const changeSchema = z.discriminatedUnion('entity', [
+  ...recordChanges,
+  z.strictObject({ entity: z.literal('remove-category'), value: z.strictObject({ id }) }),
+  z.strictObject({
+    entity: z.literal('remove-item'),
+    value: z.strictObject({ id, comments: z.array(commentSchema) }),
+  }),
 ]);
 export const operationSchema = z.strictObject({
   id, createdAt: z.iso.datetime(), change: changeSchema,
   // Older local queue entries without a preimage require explicit reconciliation.
-  previous: changeSchema.nullable().optional(),
+  previous: recordChangeSchema.nullable().optional(),
 }).refine(op => !op.previous ||
-  (op.previous.entity === op.change.entity && op.previous.value.id === op.change.value.id),
+  (op.previous.entity === targetEntity(op.change) && op.previous.value.id === op.change.value.id),
 { message: 'Operation preimage must reference the same entity' });
 export const stateSchema = z.strictObject({
   version: z.literal(1),
@@ -53,7 +66,20 @@ export type CustomField = z.infer<typeof fieldSchema>;
 export type FieldValue = z.infer<typeof fieldValueSchema>;
 export type State = z.infer<typeof stateSchema>;
 export type Change = z.infer<typeof changeSchema>;
+export type RecordChange = z.infer<typeof recordChangeSchema>;
+export type Removal = Extract<Change, { entity: 'remove-item' | 'remove-category' }>;
+
+export function targetEntity(change: Change): RecordChange['entity'] {
+  if (change.entity === 'remove-item') return 'item';
+  if (change.entity === 'remove-category') return 'category';
+  return change.entity;
+}
 export type Operation = z.infer<typeof operationSchema>;
+
+export function sameDependencies(a: readonly string[] | undefined, b: readonly string[] | undefined) {
+  const ids = new Set(b);
+  return (a?.length ?? 0) === ids.size && (a ?? []).every(id => ids.has(id));
+}
 
 export function createWorkItem(id: string, title: string): WorkItem {
   return itemSchema.parse({
@@ -76,6 +102,35 @@ function validateNames(rows: { name: string }[]) {
   if (new Set(rows.map(row => row.name.toLowerCase())).size !== rows.length) {
     throw new Error('Names must be unique within their entity type');
   }
+}
+
+function validateDependencies(items: Map<string, WorkItem>) {
+  const incoming = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  const ready: string[] = [];
+  for (const item of items.values()) {
+    const dependencies = item.dependencyIds ?? [];
+    if (dependencies.length === 0) ready.push(item.id);
+    if (new Set(dependencies).size !== dependencies.length) throw new Error('Dependencies must be unique');
+    incoming.set(item.id, dependencies.length);
+    for (const id of dependencies) {
+      if (id === item.id) throw new Error('A work item cannot depend on itself');
+      const predecessor = items.get(id);
+      if (!predecessor) throw new Error('Dependency must be an existing work item');
+      if (item.kind === 'project' && predecessor.kind !== 'project') throw new Error('A project can only depend on projects');
+      const successors = dependents.get(id) ?? [];
+      successors.push(item.id);
+      dependents.set(id, successors);
+    }
+  }
+  for (let index = 0; index < ready.length; index++) {
+    for (const id of dependents.get(ready[index]!) ?? []) {
+      const remaining = incoming.get(id)! - 1;
+      incoming.set(id, remaining);
+      if (remaining === 0) ready.push(id);
+    }
+  }
+  if (ready.length !== items.size) throw new Error('Dependencies contain a cycle');
 }
 
 export function validateFieldValue(type: CustomField['type'], value: FieldValue): void {
@@ -120,5 +175,6 @@ export function validateState(input: unknown): State {
   for (const comment of state.comments) {
     if (!items.has(comment.itemId)) throw new Error('Unknown comment work item');
   }
+  validateDependencies(items);
   return state;
 }

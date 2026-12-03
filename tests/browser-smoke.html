@@ -7,14 +7,18 @@
 <body>Pending
 <script type="module">
 let result;
+const mark = stage => fetch('/progress', { method: 'POST', body: stage });
 try {
+  await mark('loading core modules');
   const { emptyState, createWorkItem, applyChange, query } = await import('@tasktria/core');
   const { verifyIndexedDB, sqliteRoundTrip } = await import('/indexeddb-contract.js');
   const item = { ...createWorkItem(crypto.randomUUID(), 'Sample'), execution: 'ongoing' };
   const state = applyChange(emptyState(), { entity: 'item', value: item });
   const rows = query(state, { view: 'ongoing', today: '2028-01-01' });
   if (rows.length !== 1 || rows[0].id !== item.id) throw new Error('Unexpected query result');
+  await mark('checking IndexedDB');
   const passed = ['shared-core ongoing query', ...await verifyIndexedDB()];
+  await mark('checking SQLite interoperability');
   const interop = await sqliteRoundTrip(await (await fetch('/sqlite-fixture.json')).json());
   passed.push('SQLite and IndexedDB reconcile independent edits to the same item');
   const { GitHubTransport } = await import('@tasktria/github');
@@ -45,8 +49,9 @@ try {
   }
   passed.push('shared GitHub adapter uses a browser-supplied bearer token on demand');
   const { verifyAndroidCredentialUi, verifyWebUi } = await import('/web-ui.js');
+  await mark('checking the Android bridge simulation');
   passed.push(await verifyAndroidCredentialUi());
-  passed.push(...await verifyWebUi());
+  passed.push(...await verifyWebUi(mark));
   result = { passed, interop };
 } catch (error) {
   result = { error: error.message };

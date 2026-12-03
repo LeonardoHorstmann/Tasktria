@@ -5,3 +5,5 @@ export * from './query.js';
 export * from './sync.js';
 export * from './session.js';
 export * from './review.js';
+export * from './views.js';
+export * from './schedule.js';

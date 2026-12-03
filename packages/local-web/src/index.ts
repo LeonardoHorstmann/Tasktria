@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
-  emptyState, operationSchema, reviewSchema, type ConflictReview, prepareCommit, validateState,
+  emptyState, operationSchema, reviewSchema, savedViewSchema, type SavedView, type SavedViewStore, type ConflictReview, prepareCommit, validateState,
   type Change, type LocalStore, type Operation, type State, type SyncStore,
 } from '@tasktria/core';
 
@@ -32,7 +32,12 @@ async function readReviews(tx: IDBTransaction): Promise<ConflictReview[]> {
   return raw === undefined ? [] : reviewSchema.array().parse(raw);
 }
 
-export class IndexedDbStore implements LocalStore, SyncStore {
+async function readViews(tx: IDBTransaction): Promise<SavedView[]> {
+  const raw: unknown = await result(tx.objectStore('snapshot').get('views'));
+  return raw === undefined ? [] : savedViewSchema.array().parse(raw);
+}
+
+export class IndexedDbStore implements LocalStore, SyncStore, SavedViewStore {
   private constructor(private readonly db: IDBDatabase) {
     db.onversionchange = () => db.close();
   }
@@ -131,6 +136,29 @@ export class IndexedDbStore implements LocalStore, SyncStore {
       tx.objectStore('outbox').clear();
       tx.objectStore('snapshot').delete('reviews');
       return true;
+    });
+  }
+
+  async listViews(): Promise<SavedView[]> {
+    return this.transaction(['snapshot'], 'readonly', readViews);
+  }
+
+  async saveView(input: SavedView): Promise<SavedView> {
+    const view = savedViewSchema.parse(input);
+    return this.transaction(['snapshot'], 'readwrite', async tx => {
+      const views = await readViews(tx);
+      if (views.some(row => row.id === view.id || row.name.toLowerCase() === view.name.toLowerCase())) {
+        throw new Error('A view with that name already exists.');
+      }
+      tx.objectStore('snapshot').put([...views, view], 'views');
+      return view;
+    });
+  }
+
+  async removeView(id: string): Promise<void> {
+    await this.transaction(['snapshot'], 'readwrite', async tx => {
+      const views = await readViews(tx);
+      tx.objectStore('snapshot').put(views.filter(view => view.id !== id), 'views');
     });
   }
 

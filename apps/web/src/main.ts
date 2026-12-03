@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
-  createWorkItem, executions, importances, itemSchema, overallStatuses, query, resolveConflict, SyncSession,
-  type ConflictReview, type Side, type State, type SyncResult, type WorkItem,
+  builtInViews, createWorkItem, executeView, executions, fieldSchema, fieldTypes, importances, itemSchema, overallStatuses, queryFields,
+  removeItem, resolveConflict, sameDependencies, SyncSession, workSchedules, type ConflictReview, type Removal, type SavedView, type Side,
+  type State, type SyncResult, type ViewPreset, type WorkItem, type WorkSchedule,
 } from '@tasktria/core';
 import { discoverGitHubTarget, GitHubTransport, gitHubTargetSchema, type GitHubTarget } from '@tasktria/github';
 import { IndexedDbStore } from '@tasktria/local-web';
 import { renderConflicts } from './conflicts.js';
+import { renderComments } from './comments.js';
+import { ItemFields, mergeItemFields } from './item-fields.js';
+import { renderGantt } from './gantt.js';
 import { canRememberToken, isAndroid, recoverToken, rememberToken, removeToken } from './credentials.js';
 
 function element<T extends HTMLElement>(selector: string): T {
@@ -21,10 +25,25 @@ const profile = element('#profile');
 const status = element('#sync-status');
 const category = element<HTMLSelectElement>('#category');
 const days = element<HTMLSelectElement>('#days');
+const filterField = element<HTMLSelectElement>('#filter-field');
+const filterOperator = element<HTMLSelectElement>('#filter-operator');
+const filterValue = element<HTMLInputElement>('#filter-value');
+const filterExpression = element<HTMLInputElement>('#filter-expression');
+const sortField = element<HTMLSelectElement>('#sort-field');
+const sortDirection = element<HTMLSelectElement>('#sort-direction');
+const groupField = element<HTMLSelectElement>('#group-field');
+const savedView = element<HTMLSelectElement>('#saved-view');
+const removeView = element<HTMLButtonElement>('#remove-view');
+const viewName = element<HTMLInputElement>('#view-name');
+const viewError = element('#view-error');
 const items = element('#items');
+const listHeading = element('#list-heading');
+const toggleGantt = element('#toggle-gantt');
 const empty = element('#empty');
 const create = element<HTMLButtonElement>('#create');
 const createCategory = element<HTMLButtonElement>('#create-category');
+const renameCategory = element<HTMLButtonElement>('#rename-category');
+const removeCategoryButton = element<HTMLButtonElement>('#remove-category');
 const categoryEditor = element<HTMLDialogElement>('#category-editor');
 const categoryForm = element<HTMLFormElement>('#category-form');
 const categoryError = element('#category-error');
@@ -35,6 +54,25 @@ const itemForm = element<HTMLFormElement>('#item-form');
 const saveItem = element<HTMLButtonElement>('#save-item');
 const promoteItem = element<HTMLButtonElement>('#promote-item');
 const editorError = element('#editor-error');
+const itemFieldSection = element<HTMLDetailsElement>('#item-fields');
+const itemFields = new ItemFields(element('#item-field-list'));
+const dependencySection = element<HTMLDetailsElement>('#item-dependencies');
+const dependencyList = element('#dependency-list');
+const projectSchedule = element('#project-schedule');
+const manageFields = element<HTMLButtonElement>('#manage-fields');
+const fieldEditor = element<HTMLDialogElement>('#field-editor');
+const fieldForm = element<HTMLFormElement>('#field-form');
+const fieldDefinitions = element('#field-definitions');
+const fieldError = element('#field-error');
+const openComments = element<HTMLButtonElement>('#open-comments');
+const removeItemButton = element<HTMLButtonElement>('#remove-item');
+const removalEditor = element<HTMLDialogElement>('#removal-editor');
+const removalForm = element<HTMLFormElement>('#removal-form');
+const removalError = element('#removal-error');
+const commentEditor = element<HTMLDialogElement>('#comment-editor');
+const commentForm = element<HTMLFormElement>('#comment-form');
+const commentList = element('#comment-list');
+const commentError = element('#comment-error');
 const settings = element<HTMLDialogElement>('#settings');
 const syncForm = element<HTMLFormElement>('#sync-form');
 const settingsError = element('#settings-error');
@@ -52,8 +90,14 @@ const conflictError = element('#conflict-error');
 let shownReviews = '';
 const connectionChoice = 'tasktria.web.target.v1';
 
-let view: 'all' | 'ongoing' | 'soon' | 'late' = 'all';
+let preset: ViewPreset = { view: 'all' };
+let soonDays: ViewPreset['days'];
+let savedViews: SavedView[] = [];
+let savedViewId = '';
 let base: WorkItem | undefined;
+let categoryBase: State['categories'][number] | undefined;
+let commentItemId: string | undefined;
+let removal: { change: Removal; reviewed: WorkItem | State['categories'][number] } | undefined;
 let state: State | undefined;
 let store: IndexedDbStore | undefined;
 let target: GitHubTarget | undefined;
@@ -91,17 +135,17 @@ function dateToday() {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
-function render() {
+function renderFieldDefinitions() {
   if (!state) return;
-  replaceOptions(category, state.categories, 'All categories');
-  const daysValue = days.value === '3' ? 3 : days.value === '7' ? 7 : undefined;
-  const rows = query(state, {
-    view, today: dateToday(),
-    ...(category.value && { categoryId: category.value }),
-    ...(view === 'soon' && daysValue && { days: daysValue }),
+  const entries = state.fields.map(field => {
+    const entry = document.createElement('li');
+    entry.textContent = field.name + ' · ' + titleCase(field.type);
+    return entry;
   });
-  const names = new Map(state.categories.map(entry => [entry.id, entry.name]));
-  items.replaceChildren(...rows.map(item => {
+  fieldDefinitions.replaceChildren(...entries);
+}
+
+function renderWorkItem(item: WorkItem, names: Map<string, string>, schedule?: WorkSchedule) {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
@@ -111,20 +155,91 @@ function render() {
     const title = document.createElement('strong');
     title.textContent = item.title;
     const detail = document.createElement('small');
-    detail.textContent = [titleCase(item.kind), item.categoryId && names.get(item.categoryId), item.overall === 'closed' && 'Closed']
+    detail.textContent = [titleCase(item.kind), item.categoryId && names.get(item.categoryId), item.overall === 'closed' && 'Closed',
+      schedule?.unfinishedDependencyIds.length && 'Waiting for dependencies']
       .filter(Boolean).join(' · ');
     identity.append(title, detail);
     const execution = document.createElement('span');
     execution.textContent = titleCase(item.execution);
     const deadline = document.createElement('time');
-    if (item.deadline) deadline.dateTime = item.deadline;
-    deadline.textContent = item.deadline ?? '—';
+    if (schedule?.deadline) deadline.dateTime = schedule.deadline;
+    deadline.textContent = schedule?.deadline ?? '—';
     button.append(identity, execution, deadline);
     li.append(button);
     return li;
-  }));
-  empty.hidden = rows.length > 0;
-  empty.textContent = view === 'all' && !category.value ? 'No work items yet. Create your first task or project.' : 'No work items match this view.';
+}
+
+function render() {
+  if (!state) return;
+  replaceOptions(category, state.categories, 'All categories');
+  category.value = preset.categoryId ?? '';
+  if (!category.value) category.value = '';
+  renameCategory.hidden = !category.value;
+  removeCategoryButton.hidden = !category.value;
+  const fields = queryFields(state.fields);
+  replaceOptions(filterField, fields, 'Choose a field');
+  replaceOptions(sortField, fields, 'Default order');
+  replaceOptions(groupField, fields, 'No grouping');
+  replaceOptions(savedView, savedViews, 'Choose a saved view');
+  savedView.value = savedViews.some(row => row.id === savedViewId) ? savedViewId : '';
+  removeView.disabled = !savedView.value;
+  if (fieldEditor.open) renderFieldDefinitions();
+  if (commentEditor.open && commentItemId) renderComments(commentList, state, commentItemId);
+  viewError.textContent = '';
+  const isGantt = preset.layout === 'gantt';
+  listHeading.hidden = isGantt;
+  toggleGantt.setAttribute('aria-pressed', String(isGantt));
+  items.classList.toggle('gantt', isGantt);
+  items.setAttribute('aria-label', isGantt ? 'Gantt schedule' : 'Work items');
+  try {
+    const result = executeView(state, preset, dateToday());
+    const names = new Map(state.categories.map(entry => [entry.id, entry.name]));
+    const row = (item: WorkItem) => renderWorkItem(item, names, result.schedules.get(item.id));
+    if (result.timeline) {
+      renderGantt(items, result.timeline, result.groups, state.items, openEditor);
+    } else if (result.groups) {
+      items.replaceChildren(...result.groups.map(group => {
+        const section = document.createElement('li');
+        const title = document.createElement('h2');
+        title.textContent = group.label;
+        const rows = document.createElement('ul');
+        rows.className = 'group-items';
+        rows.append(...group.items.map(row));
+        section.append(title, rows);
+        return section;
+      }));
+    } else {
+      items.replaceChildren(...result.items.map(row));
+    }
+    empty.hidden = result.items.length > 0;
+    empty.textContent = state.items.length === 0 ? 'No work items yet. Create your first task or project.' : 'No work items match this view.';
+  } catch (error) {
+    items.replaceChildren();
+    empty.hidden = true;
+    viewError.textContent = message(error);
+  }
+}
+
+function showPreset(next: ViewPreset, id = '') {
+  preset = next;
+  if (next.view === 'soon') soonDays = next.days;
+  savedViewId = id;
+  for (const button of viewButtons) {
+    if (button.dataset.view === (next.view ?? 'all')) {
+      button.setAttribute('aria-current', 'page');
+      heading.textContent = button.textContent;
+    } else {
+      button.removeAttribute('aria-current');
+    }
+  }
+  days.hidden = next.view !== 'soon';
+  element('#days-label').hidden = days.hidden;
+  days.value = next.days?.toString() ?? '';
+  filterExpression.value = next.where ?? '';
+  sortField.value = next.sortBy ?? '';
+  sortDirection.value = next.sortDirection ?? 'asc';
+  groupField.value = next.groupBy ?? '';
+  render();
 }
 
 function updateConflicts(reviews: readonly ConflictReview[]) {
@@ -160,9 +275,10 @@ reviewButton.addEventListener('click', () => {
 async function refresh() {
   const active = store;
   if (!active) return;
-  const [next, checkpoint] = await Promise.all([active.read(), active.checkpoint()]);
+  const [next, checkpoint, views] = await Promise.all([active.read(), active.checkpoint(), active.listViews()]);
   if (active !== store) return;
   state = next;
+  savedViews = views;
   updateConflicts(checkpoint.reviews);
   render();
 }
@@ -174,13 +290,48 @@ function showWorkspace() {
   disconnect.textContent = canRememberToken ? 'Disconnect and forget token' : 'Disconnect';
 }
 
+function updateDependencyChoices() {
+  const project = formControl(itemForm, 'kind').value === 'project';
+  for (const option of dependencyList.querySelectorAll<HTMLInputElement>('input')) {
+    option.disabled = project && option.dataset.kind !== 'project' && !option.checked;
+  }
+}
+
+function renderDependencyChoices(items: WorkItem[], current?: WorkItem) {
+  const selected = new Set(current?.dependencyIds);
+  const choices = items.filter(item => item.id !== current?.id).map(item => {
+    const label = document.createElement('label');
+    label.className = 'checkbox';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = 'dependencyIds';
+    input.value = item.id;
+    input.checked = selected.has(item.id);
+    input.dataset.kind = item.kind;
+    label.append(input, document.createTextNode(item.title + ' · ' + titleCase(item.kind) +
+      (item.execution === 'done' ? ' · Done' : '')));
+    return label;
+  });
+  dependencyList.replaceChildren(...choices);
+  if (!choices.length) dependencyList.textContent = 'No other work items yet.';
+  dependencySection.open = selected.size > 0;
+  updateDependencyChoices();
+}
+
+formControl(itemForm, 'kind').addEventListener('change', updateDependencyChoices);
+dependencyList.addEventListener('change', updateDependencyChoices);
+
 function openEditor(item?: WorkItem) {
   if (!state || busy) return;
   base = item;
   promoteItem.hidden = item?.kind !== 'task';
+  openComments.hidden = item === undefined;
+  removeItemButton.hidden = item === undefined;
   element('#editor-title').textContent = item ? 'Edit item' : 'New item';
   editorError.textContent = '';
   itemForm.reset();
+  itemFieldSection.open = item !== undefined && Object.keys(item.customFields).length > 0;
+  itemFields.render(state.fields, item?.customFields ?? {});
   const fields = [
     ['execution', executions], ['overall', overallStatuses], ['importance', importances],
   ] as const;
@@ -193,10 +344,16 @@ function openEditor(item?: WorkItem) {
     'No parent');
   const initial = item ?? createWorkItem(crypto.randomUUID(), 'New item');
   for (const name of [
-    'title', 'kind', 'execution', 'overall', 'importance', 'deadline', 'estimatedHours', 'description', 'parentId', 'categoryId',
+    'title', 'kind', 'execution', 'overall', 'importance', 'startDate', 'deadline', 'estimatedHours', 'description', 'parentId', 'categoryId',
   ] as const) {
     formControl(itemForm, name).value = name === 'title' && !item ? '' : String(initial[name] ?? '');
   }
+  renderDependencyChoices(state.items, item);
+  const schedule = item?.kind === 'project' ? workSchedules(state.items).get(item.id) : undefined;
+  const inherited = [!item?.startDate && schedule?.startDate && 'start ' + schedule.startDate,
+    !item?.deadline && schedule?.deadline && 'deadline ' + schedule.deadline].filter(Boolean);
+  projectSchedule.hidden = !inherited.length;
+  projectSchedule.textContent = inherited.length ? 'From descendants · ' + inherited.join(' · ') : '';
   editor.showModal();
 }
 
@@ -213,20 +370,27 @@ itemForm.addEventListener('submit', async event => {
     const previous = base;
     const values = new FormData(itemForm);
     const hours = values.get('estimatedHours');
+    const startDate = String(values.get('startDate') ?? '');
+    const deadline = String(values.get('deadline') ?? '');
+    if (startDate && deadline && startDate > deadline) throw new Error('Start date must be on or before the deadline.');
+    const dependencies = values.getAll('dependencyIds').map(String);
     const draft = itemSchema.parse({
       ...(previous ?? createWorkItem(crypto.randomUUID(), String(values.get('title')))),
       ...Object.fromEntries(values),
       ...(event.submitter === promoteItem && { kind: 'project' }),
       estimatedHours: hours ? Number(hours) : undefined,
-      deadline: values.get('deadline') || undefined,
+      startDate: startDate || undefined,
+      deadline: deadline || undefined,
+      dependencyIds: dependencies.length ? dependencies : undefined,
       categoryId: values.get('categoryId') || undefined,
       parentId: values.get('parentId') || undefined,
+      customFields: itemFields.values(),
     });
     await active.commit(current => {
       if (!previous) return { entity: 'item', value: draft };
       const latest = current.items.find(row => row.id === previous.id);
       if (!latest) throw new Error('This work item is no longer available.');
-      const fields = ['title', 'kind', 'execution', 'overall', 'importance', 'deadline', 'estimatedHours', 'description',
+      const fields = ['title', 'kind', 'execution', 'overall', 'importance', 'startDate', 'deadline', 'estimatedHours', 'description',
         'categoryId', 'parentId'] as const;
       const patch = Object.fromEntries(fields.filter(key => draft[key] !== previous[key]).map(key => {
         if (latest[key] !== previous[key] && latest[key] !== draft[key]) {
@@ -234,7 +398,15 @@ itemForm.addEventListener('submit', async event => {
         }
         return [key, draft[key]];
       }));
-      return { entity: 'item', value: itemSchema.parse({ ...latest, ...patch }) };
+      let dependencyIds = latest.dependencyIds;
+      if (!sameDependencies(draft.dependencyIds, previous.dependencyIds)) {
+        if (!sameDependencies(latest.dependencyIds, previous.dependencyIds) && !sameDependencies(latest.dependencyIds, draft.dependencyIds)) {
+          throw new Error('Dependencies changed while you were editing. Reopen this item to see the latest dependencies.');
+        }
+        dependencyIds = draft.dependencyIds;
+      }
+      const customFields = mergeItemFields(previous.customFields, draft.customFields, latest.customFields);
+      return { entity: 'item', value: itemSchema.parse({ ...latest, ...patch, dependencyIds, customFields }) };
     });
     session?.wake();
     editor.close();
@@ -248,57 +420,233 @@ itemForm.addEventListener('submit', async event => {
   }
 });
 
-createCategory.addEventListener('click', () => {
+function editForm(
+  form: HTMLFormElement,
+  dialog: HTMLDialogElement,
+  errorElement: HTMLElement,
+  save: (store: IndexedDbStore, values: FormData) => Promise<void>,
+) {
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!store || busy) return;
+    const button = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    busy = true;
+    button.disabled = true;
+    errorElement.textContent = '';
+    try {
+      await save(store, new FormData(form));
+      session?.wake();
+      await refresh();
+    } catch (error) {
+      (dialog.open ? errorElement : workspaceError).textContent = message(error);
+    } finally {
+      busy = false;
+      button.disabled = false;
+    }
+  });
+}
+
+function requiredText(values: FormData, name: string, error: string) {
+  const value = String(values.get(name) ?? '').trim();
+  if (!value) throw new Error(error);
+  return value;
+}
+
+function openCategory(selected?: State['categories'][number]) {
   if (!store || busy) return;
+  categoryBase = selected;
   categoryForm.reset();
+  formControl(categoryForm, 'name').value = selected?.name ?? '';
+  element('#category-title').textContent = selected ? 'Rename category' : 'New category';
   categoryError.textContent = '';
   categoryEditor.showModal();
+}
+
+createCategory.addEventListener('click', () => openCategory());
+renameCategory.addEventListener('click', () => {
+  const selected = state?.categories.find(row => row.id === category.value);
+  if (selected) openCategory(selected);
+});
+editForm(categoryForm, categoryEditor, categoryError, async (active, values) => {
+  const name = requiredText(values, 'name', 'Enter a category name.');
+  const previous = categoryBase;
+  await active.commit(current => {
+    if (!previous) return { entity: 'category', value: { id: crypto.randomUUID(), name } };
+    const latest = current.categories.find(row => row.id === previous.id);
+    if (!latest || (latest.name !== previous.name && latest.name !== name)) {
+      throw new Error('This category changed. Reopen it to see the latest name.');
+    }
+    return { entity: 'category', value: { ...latest, name } };
+  });
+  categoryEditor.close();
 });
 
-categoryForm.addEventListener('submit', async event => {
-  event.preventDefault();
+manageFields.addEventListener('click', () => {
   if (!store || busy) return;
-  const name = formControl<HTMLInputElement>(categoryForm, 'name').value.trim();
-  if (!name) {
-    categoryError.textContent = 'Enter a category name.';
-    return;
-  }
+  fieldForm.reset();
+  replaceOptions(formControl(fieldForm, 'type'), fieldTypes.map(value => ({ id: value, name: titleCase(value) })));
+  fieldError.textContent = '';
+  renderFieldDefinitions();
+  fieldEditor.showModal();
+});
+editForm(fieldForm, fieldEditor, fieldError, async (active, values) => {
+  const name = requiredText(values, 'name', 'Enter a field name.');
+  const value = fieldSchema.parse({ id: crypto.randomUUID(), name, type: values.get('type') });
+  await active.commit(() => ({ entity: 'field', value }));
+  formControl(fieldForm, 'name').value = '';
+});
 
-  const button = categoryForm.querySelector<HTMLButtonElement>('[type="submit"]')!;
-  busy = true;
-  button.disabled = true;
-  categoryError.textContent = '';
-  try {
-    await store.commit(() => ({ entity: 'category', value: { id: crypto.randomUUID(), name } }));
-    session?.wake();
-    categoryEditor.close();
-    await refresh();
-  } catch (error) {
-    (categoryEditor.open ? categoryError : workspaceError).textContent = message(error);
-  } finally {
-    busy = false;
-    button.disabled = false;
-  }
+openComments.addEventListener('click', () => {
+  if (busy || !base || !state) return;
+  commentItemId = base.id;
+  element('#comment-item-title').textContent = base.title;
+  commentForm.reset();
+  commentError.textContent = '';
+  renderComments(commentList, state, commentItemId);
+  commentEditor.showModal();
+});
+editForm(commentForm, commentEditor, commentError, async (active, values) => {
+  if (!commentItemId) return;
+  const body = requiredText(values, 'body', 'Enter a comment.');
+  const value = { id: crypto.randomUUID(), itemId: commentItemId, body, createdAt: new Date().toISOString() };
+  await active.commit(() => ({ entity: 'comment', value }));
+  formControl(commentForm, 'body').value = '';
+});
+
+removeCategoryButton.addEventListener('click', () => {
+  const selected = state?.categories.find(row => row.id === category.value);
+  if (busy || !selected) return;
+  removal = { change: { entity: 'remove-category', value: { id: selected.id } }, reviewed: selected };
+  element('#removal-title').textContent = 'Remove category';
+  element('#removal-description').textContent = `Remove “${selected.name}”? Reassign or uncategorize its items first.`;
+  removalError.textContent = '';
+  removalEditor.showModal();
+});
+
+removeItemButton.addEventListener('click', () => {
+  if (busy || !base || !state) return;
+  const change = removeItem(state, base.id);
+  removal = { change, reviewed: base };
+  const count = change.value.comments.length;
+  const comments = count === 1 ? ' and its 1 comment' : count > 1 ? ` and its ${count} comments` : '';
+  element('#removal-title').textContent = base.kind === 'project' ? 'Remove project' : 'Remove task';
+  element('#removal-description').textContent = `Remove “${base.title}”${comments}?` +
+    (base.kind === 'project' ? ' Move any children first.' : '');
+  removalError.textContent = '';
+  removalEditor.showModal();
+});
+
+editForm(removalForm, removalEditor, removalError, async active => {
+  const selection = removal;
+  if (!selection) return;
+  const { change, reviewed } = selection;
+  await active.commit(current => {
+    const latest = change.entity === 'remove-item'
+      ? current.items.find(item => item.id === reviewed.id)
+      : current.categories.find(entry => entry.id === reviewed.id);
+    if (!latest || JSON.stringify(latest) !== JSON.stringify(reviewed)) {
+      throw new Error('This record changed. Reopen it and review the current details before removing it.');
+    }
+    return change;
+  });
+  removalEditor.close();
+  if (change.entity === 'remove-item') editor.close();
+  else if (preset.categoryId === change.value.id) showPreset({ ...preset, categoryId: undefined });
 });
 
 for (const button of viewButtons) {
   button.addEventListener('click', () => {
-    const choice = button.dataset.view;
-    if (choice !== 'all' && choice !== 'ongoing' && choice !== 'soon' && choice !== 'late') return;
-    view = choice;
-    for (const peer of viewButtons) peer.removeAttribute('aria-current');
-    button.setAttribute('aria-current', 'page');
-    heading.textContent = button.textContent;
-    const showDays = view === 'soon';
-    days.hidden = !showDays;
-    element('#days-label').hidden = !showDays;
-    render();
+    const view = builtInViews.find(value => value === button.dataset.view);
+    if (view) showPreset({ ...preset, view, days: view === 'soon' ? soonDays : undefined });
   });
 }
-category.addEventListener('change', render);
-days.addEventListener('change', render);
+category.addEventListener('change', () => showPreset({ ...preset, categoryId: category.value || undefined }));
+days.addEventListener('change', () => showPreset({ ...preset, days: days.value === '3' ? 3 : days.value === '7' ? 7 : undefined }));
+toggleGantt.addEventListener('click', () => showPreset({ ...preset, layout: preset.layout === 'gantt' ? undefined : 'gantt' }));
 
-for (const dialog of [settings, editor, categoryEditor, conflicts]) {
+element('#filter-add').addEventListener('click', () => {
+  if (!state) return;
+  const field = queryFields(state.fields).find(field => field.id === filterField.value);
+  if (!field) {
+    viewError.textContent = 'Choose a field for the condition.';
+    return;
+  }
+  const value = filterValue.value;
+  const condition = [field.id, filterOperator.value, field.type === 'text' ? JSON.stringify(value) : value.trim()].join(' ');
+  filterExpression.value = [filterExpression.value.trim(), condition].filter(Boolean).join(' AND ');
+  filterValue.value = '';
+  viewError.textContent = '';
+});
+
+function draftPreset(): ViewPreset {
+  return {
+    ...preset,
+    where: filterExpression.value.trim() || undefined,
+    sortBy: sortField.value || undefined,
+    sortDirection: sortField.value ? (sortDirection.value === 'desc' ? 'desc' : 'asc') : undefined,
+    groupBy: groupField.value || undefined,
+  };
+}
+
+element('#view-filters').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!state) return;
+  try {
+    const next = draftPreset();
+    executeView(state, next, dateToday());
+    showPreset(next);
+  } catch (error) {
+    viewError.textContent = message(error);
+  }
+});
+element('#clear-view').addEventListener('click', () => {
+  showPreset({ view: preset.view, days: preset.days, categoryId: category.value || undefined, layout: preset.layout });
+  filterField.value = '';
+  filterValue.value = '';
+});
+savedView.addEventListener('change', () => {
+  const entry = savedViews.find(view => view.id === savedView.value);
+  if (entry) showPreset(entry.preset, entry.id);
+  else {
+    savedViewId = '';
+    removeView.disabled = true;
+  }
+});
+element('#save-view').addEventListener('submit', async event => {
+  event.preventDefault();
+  const active = store;
+  if (!active || !state || busy) return;
+  busy = true;
+  try {
+    const next = draftPreset();
+    executeView(state, next, dateToday());
+    const saved = await active.saveView({ id: crypto.randomUUID(), name: viewName.value, preset: next });
+    savedViews = await active.listViews();
+    viewName.value = '';
+    showPreset(saved.preset, saved.id);
+  } catch (error) {
+    viewError.textContent = message(error);
+  } finally {
+    busy = false;
+  }
+});
+removeView.addEventListener('click', async () => {
+  const active = store;
+  const id = savedView.value;
+  if (!active || !id || busy) return;
+  busy = true;
+  try {
+    await active.removeView(id);
+    savedViews = await active.listViews();
+    showPreset(preset);
+  } catch (error) {
+    viewError.textContent = message(error);
+  } finally {
+    busy = false;
+  }
+});
+
+for (const dialog of [settings, editor, categoryEditor, fieldEditor, commentEditor, removalEditor, conflicts]) {
   dialog.querySelector('[data-close]')?.addEventListener('click', () => { if (!busy) dialog.close(); });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 }
@@ -337,10 +685,12 @@ async function switchWorkspace(nextTarget?: GitHubTarget) {
   const next = await IndexedDbStore.open(name);
   let snapshot: State;
   let reviews: ConflictReview[];
+  let views: SavedView[];
   try {
-    const [loaded, checkpoint] = await Promise.all([next.read(), next.checkpoint()]);
+    const [loaded, checkpoint, saved] = await Promise.all([next.read(), next.checkpoint(), next.listViews()]);
     snapshot = loaded;
     reviews = checkpoint.reviews;
+    views = saved;
     if (nextTarget) localStorage.setItem(connectionChoice, JSON.stringify(nextTarget));
     else localStorage.removeItem(connectionChoice);
   } catch (error) {
@@ -352,11 +702,15 @@ async function switchWorkspace(nextTarget?: GitHubTarget) {
   store = next;
   target = nextTarget;
   state = snapshot;
-  category.value = '';
+  savedViews = views;
+  soonDays = undefined;
+  viewName.value = '';
+  filterField.value = '';
+  filterValue.value = '';
   workspaceError.textContent = '';
   updateConflicts(reviews);
   showWorkspace();
-  render();
+  showPreset({ view: 'all' });
 }
 
 settingsButton.addEventListener('click', () => {
@@ -444,7 +798,7 @@ if (!isAndroid && 'serviceWorker' in navigator) {
     controller = next;
   });
   update.addEventListener('click', () => {
-    if (!busy && ![editor, categoryEditor, conflicts, settings].some(dialog => dialog.open)) window.location.reload();
+    if (!busy && ![editor, categoryEditor, fieldEditor, commentEditor, removalEditor, conflicts, settings].some(dialog => dialog.open)) window.location.reload();
   });
 
   void worker.register(new URL('../sw.js', import.meta.url), { updateViaCache: 'none' }).then(registration => {
@@ -457,6 +811,7 @@ try {
   await switchWorkspace(remembered ? gitHubTargetSchema.parse(JSON.parse(remembered)) : undefined);
   create.disabled = false;
   createCategory.disabled = false;
+  manageFields.disabled = false;
   const active = store;
   const savedTarget = target;
   if (active && savedTarget && canRememberToken) {

@@ -38,6 +38,7 @@ The planned feature set includes:
 - **Reusable custom fields:** define typed fields once and optionally attach them to any task or project.
 - **Universal filtering:** filter, sort and group tasks and projects by native or custom fields; save reusable views.
 - **Built-in views:** All, Finishing Soon (all deadlines, next 3 days or next 7 days), Ongoing and Late, globally or by category.
+- **Scheduling:** start dates, deadlines, task and project dependencies, and a Gantt view with the same filters as the work list.
 - **Automatic synchronization:** publish committed edits to a user-configured GitHub data repository and retrieve changes from other devices.
 - **Offline operation:** persist edits locally, retry synchronization automatically and handle concurrent changes without silently discarding data.
 - **Alerts:** deadline reminders, scheduled alerts and an integrated notification center, with configurable popup notifications on Android and Web.
@@ -70,7 +71,7 @@ tasktria list --where 'importance = high AND estimatedHours <= 1'
 tasktria sync status
 ```
 
-Commands write JSON to stdout. Use the returned work-item ID for edits, comments and field assignments. For example, after setting `item_id` to the returned UUID, run the following commands.
+Commands write JSON to stdout. Gantt plots use plain text by default and also support `--json`. Use the returned work-item ID for edits, comments and field assignments. For example, after setting `item_id` to the returned UUID, run the following commands.
 
 ```sh
 tasktria edit "$item_id" --execution ongoing
@@ -80,7 +81,18 @@ tasktria field set "$item_id" Reviewed true
 tasktria show "$item_id"
 ```
 
-Create a project with `add --kind project` and attach a child with `--parent <project-id>`. Clear a deadline, estimate, parent or category with `-` as its edit value. Inspect `field list` for the UUID used in a `custom.<uuid>` filter.
+Create a project with `add --kind project` and attach a child with `--parent <project-id>`. Set `--start-date` and `--deadline` with calendar dates in YYYY-MM-DD format. Set `--depends-on` to one ID or a comma-separated list of predecessor IDs. Use `-` to clear any of these fields, an estimate, a parent or a category. Inspect `field list` for the UUID used in a `custom.<uuid>` filter.
+
+```sh
+tasktria edit "$item_id" --start-date 2028-02-28 --deadline 2028-03-03
+tasktria edit "$item_id" --depends-on "$predecessor_id"
+tasktria gantt --category Research --where 'overall = open' --sort startDate --group parentId
+tasktria view save "Waiting for work" --gantt --where 'dependencyBlocked = true' --sort deadline
+tasktria view list
+tasktria view run "Waiting for work"
+```
+
+Tasks can depend on tasks or projects. Projects can depend on projects. Each unset project date uses its descendants' earliest start or latest deadline. Open `tasktria show <id>` to see the effective schedule. Dependencies report unfinished predecessors until those items are marked Done. Dates and execution status remain under your control.
 
 Local storage defaults to `$XDG_DATA_HOME/tasktria` or `~/.local/share/tasktria`. Use `--data-dir` or `TASKTRIA_DATA_DIR` to select another private directory outside the source checkout. The CLI works offline. An optional GitHub connection uses a device-local token and a dedicated data branch. Setup, conflict commands and live test requirements are described in the [synchronization guide](docs/SYNC_PROTOCOL.md).
 
@@ -98,10 +110,14 @@ The tests create synthetic data in memory or in temporary directories. The Node 
 
 From the checkout, run `pnpm web` and open [Tasktria on localhost](http://127.0.0.1:4173/). If the local build already exists, `node apps/web/serve.mjs` starts it directly.
 
-Create or edit work in the local workspace. Use **New category** next to the category filter, then assign it in a work item. Open an existing task and choose **Promote to project** to keep its details and let it become a parent. To connect, open **GitHub settings**, enter the private repository in `OWNER/REPOSITORY` form, enter the `tasktria-data` branch and paste your token into the password field. The GitHub workspace is separate from the standalone local workspace. The app remembers the selected workspace and its data on this browser. Reenter the token after a reload to resume network synchronization. [Synchronization setup](docs/SYNC_PROTOCOL.md)
+Create or edit work in the local workspace. Use **New category** next to the category filter, then assign it in a work item. Select an existing category to rename it. Open **Custom fields** to define fields for reuse, then attach values from the item editor. Open a saved item to add or read **Comments**. Open an existing task and choose **Promote to project** to keep its details and let it become a parent. To connect, open **GitHub settings**, enter the private repository in `OWNER/REPOSITORY` form, enter the `tasktria-data` branch and paste your token into the password field. The GitHub workspace is separate from the standalone local workspace. The app remembers the selected workspace and its data on this browser. Reenter the token after a reload to resume network synchronization. [Synchronization setup](docs/SYNC_PROTOCOL.md)
+
+In Web and Android, edit **Start date**, **Deadline**, and **Dependencies** on an item. Select **Gantt** to plot the current view. **Filters, sort & group** applies native and custom-field conditions to either layout. Save the current configuration by name to reopen it later. Saved views stay in the local workspace on each client. Update all clients before syncing the first item with a start date or dependencies. [Synchronization compatibility](docs/SYNC_PROTOCOL.md#scheduling-fields)
 
 Open the app once while the server is available to cache its files. In browsers that offer installation, use the browser menu to install Tasktria. Later, the same address can reopen the cached app and its browser workspace even while the server is unavailable. When **Reload to update** appears, finish any open editor and select it to load the replacement build. Use **Review conflicts** to compare competing values and choose the result to sync.
 
+
+To remove a task, leaf project or unused category, use its **Remove** action and review the confirmation. Move project children, clear dependency references or reassign items in the category as needed. Removing a work item also removes the comments shown in its confirmation. The CLI equivalents are `tasktria remove <id> --confirm` and `tasktria category remove <name-or-id> --confirm`.
 
 ### Browser storage
 

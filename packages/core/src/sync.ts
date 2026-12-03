@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { itemSchema, operationSchema, validateState, type Change, type FieldValue, type Operation, type State } from './model.js';
+import { itemSchema, operationSchema, sameDependencies, validateState, type Change, type FieldValue, type Operation, type RecordChange, type State } from './model.js';
 import { type ConflictReview, type Side } from './review.js';
 import { applyChange, previousChange } from './storage.js';
 
@@ -27,14 +27,23 @@ function canonical(value: unknown) {
   });
 }
 
-type Properties = Record<string, FieldValue | undefined>;
+type Property = FieldValue | undefined | readonly string[];
+type Properties = Record<string, Property>;
+
+function equalProperty(a: Property, b: Property) {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (Array.isArray(a) || a === undefined) && (Array.isArray(b) || b === undefined) && sameDependencies(a, b);
+  }
+  return false;
+}
 
 function mergeProperties(base: Properties, local: Properties, remote: Properties, side?: Side, prefix = ''): Properties {
   const merged = { ...remote };
   for (const key of new Set([...Object.keys(base), ...Object.keys(local)])) {
     const edited = local[key];
-    if (edited === base[key]) continue;
-    if (remote[key] !== base[key] && remote[key] !== edited) {
+    if (equalProperty(edited, base[key])) continue;
+    if (!equalProperty(remote[key], base[key]) && !equalProperty(remote[key], edited)) {
       if (side === undefined) throw new Error(`Concurrent edits to ${prefix}${key}`);
       if (side === 'remote') continue;
     }
@@ -44,7 +53,10 @@ function mergeProperties(base: Properties, local: Properties, remote: Properties
   return merged;
 }
 
-function reconcile(op: Operation, remote: Change | null, side?: Side): Change | null {
+function reconcile(op: Operation, remote: RecordChange | null, side?: Side): Change | null {
+  if ((op.change.entity === 'remove-item' || op.change.entity === 'remove-category') && remote === null) {
+    return op.change;
+  }
   if (op.previous === undefined && !side) throw new Error('Operation has no preimage');
   if (canonical(op.previous) === canonical(remote)) return op.change;
   if (op.previous?.entity !== 'item' || op.change.entity !== 'item' || remote?.entity !== 'item') {
@@ -60,7 +72,7 @@ function reconcile(op: Operation, remote: Change | null, side?: Side): Change | 
   }) };
 }
 
-function preview(op: Operation, incoming: Change | null, state: State, side: Side) {
+function preview(op: Operation, incoming: RecordChange | null, state: State, side: Side) {
   try {
     const change = reconcile(op, incoming, side);
     if (change) applyChange(state, change);

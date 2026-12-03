@@ -59,10 +59,36 @@ input, select, textarea { padding: .58rem .65rem; border: 1px solid var(--line);
 select { appearance: none; padding-right: 1.75rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' stroke='%2364748b' stroke-width='2' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right .6rem center; }
 .filters select { width: auto; max-width: 100%; }
 .filters button { padding: .45rem .65rem; font-size: .9rem; }
+.view-controls { margin: 0 0 1rem; padding: .75rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; }
+.view-controls summary { cursor: pointer; font-weight: 600; }
+.view-controls form { display: grid; gap: .65rem; margin-top: .85rem; }
+.view-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); align-items: end; gap: .65rem; }
+.view-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+#save-view { border-top: 1px solid var(--line); padding-top: .85rem; }
+#toggle-gantt[aria-pressed="true"] { background: var(--active); color: var(--text); border-color: var(--accent); }
 .worklist { background: var(--surface); border: 1px solid var(--line); border-radius: .85rem; overflow: hidden; }
 .list-heading, .work-item { display: grid; grid-template-columns: minmax(0, 1fr) 8rem 7rem; align-items: center; gap: 1rem; width: 100%; text-align: left; padding: .85rem 1rem; }
 .list-heading { background: var(--canvas); color: var(--muted); font-weight: 650; font-size: .9rem; }
 #items { list-style: none; margin: 0; padding: 0; }
+.group-items { list-style: none; margin: 0; padding: 0; }
+#items h2 { margin: 0; padding: .6rem 1rem; font-size: .95rem; background: var(--active); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#items.gantt { overflow-x: auto; }
+#items.gantt > li { min-width: 37rem; }
+.gantt-row, .gantt-axis { display: grid; grid-template-columns: minmax(10rem, 26%) minmax(0, 1fr); align-items: center; gap: 1rem; padding: .75rem 1rem; }
+.gantt-axis { background: var(--canvas); color: var(--muted); font-size: .8rem; }
+.gantt-ticks { position: relative; height: 1.15rem; font-variant-numeric: tabular-nums; }
+.gantt-ticks time { position: absolute; white-space: nowrap; transform: translateX(-50%); }
+.gantt-ticks time:first-child:not(:only-child) { left: 0 !important; transform: none; }
+.gantt-ticks time:last-child:not(:only-child) { left: 100% !important; transform: translateX(-100%); }
+.gantt-row { width: 100%; border: 0; border-radius: 0; border-top: 1px solid var(--line); background: var(--surface); color: var(--text); text-align: left; }
+.gantt-row:hover { background: var(--canvas); }
+.gantt-row:focus-visible { outline-offset: -3px; }
+.gantt-row strong, .gantt-row small { display: block; overflow-wrap: anywhere; }
+.gantt-row small { color: var(--muted); margin-top: .2rem; }
+.gantt-track { position: relative; height: 1.65rem; background: var(--canvas); border-block: 1px solid var(--line); }
+.gantt-bar { position: absolute; top: .32rem; height: .9rem; min-width: 2px; border-radius: .2rem; background: var(--accent); }
+.gantt-bar[data-kind="project"] { background: #1d4ed8; }
+.gantt-bar.marker { width: .65rem !important; height: .65rem; top: .45rem; transform: translateX(-50%) rotate(45deg); }
 .work-item { border: 0; border-top: 1px solid var(--line); border-radius: 0; color: var(--text); background: transparent; }
 .work-item:focus-visible { outline-offset: -3px; }
 .work-item:hover { background: var(--active); }
@@ -109,3 +135,15 @@ dialog footer { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem
 
 form label.checkbox { display: flex; flex-direction: row; align-items: center; gap: .55rem; }
 .checkbox input { width: auto; }
+
+#item-fields summary { cursor: pointer; font-weight: 650; }
+#item-dependencies summary { cursor: pointer; font-weight: 650; }
+#dependency-list { display: grid; gap: .4rem; max-height: 11rem; overflow: auto; margin-top: .5rem; padding: .2rem; overflow-wrap: anywhere; }
+#item-field-list { display: grid; gap: .65rem; margin-top: .5rem; }
+.custom-field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .5rem; }
+#field-definitions, #comment-list { list-style: none; margin: .9rem 0; padding: 0; }
+#field-definitions li, #comment-list li { border-top: 1px solid var(--line); padding: .6rem 0; overflow-wrap: anywhere; }
+#comment-list p { margin: 0 0 .25rem; white-space: pre-wrap; }
+#comment-list time { color: var(--muted); font-size: .85rem; }
+
+.danger { padding: .65rem .9rem; font-weight: 650; background: #a12230; color: #fff; border: 1px solid #a12230; }

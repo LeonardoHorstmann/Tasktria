@@ -14,11 +14,19 @@ assert.ok(['chrome', 'webkit'].includes(engine), 'Choose chrome or webkit');
 const mounts = { github: 'packages/github/dist', 'local-web': 'packages/local-web/dist', core: 'packages/core/dist', zod: 'packages/core/node_modules/zod' };
 const fixture = await interopFixture();
 const completion = Promise.withResolvers();
+let lastCheck = 'starting the browser';
 let webOffline = false;
 let webUpgrade = false;
 const server = createServer(async (request, response) => {
   try {
     const path = request.url ?? '';
+    if (request.method === 'POST' && path === '/progress') {
+      let check = '';
+      for await (const chunk of request) check += chunk;
+      lastCheck = check;
+      response.writeHead(204).end();
+      return;
+    }
     if (request.method === 'POST' && path === '/result') {
       let message = '';
       for await (const chunk of request) message += chunk;
@@ -93,6 +101,7 @@ try {
   const executable = engine === 'webkit' ? (process.env.PYTHON_BIN ?? 'python3') : (process.env.CHROME_BIN ?? 'google-chrome');
   const args = engine === 'webkit' ? [join(root, 'tests/webkit-smoke.py'), url, profile] : [
     '--headless', '--disable-gpu', '--disable-background-networking', '--disable-sync', '--no-first-run',
+    '--disable-dev-shm-usage', '--no-proxy-server',
     '--user-data-dir=' + profile, url,
   ];
   browser = spawn(executable, args, { stdio: ['ignore', 'ignore', 'inherit'] });
@@ -101,11 +110,11 @@ try {
     completion.reject(new Error('Browser exited with status ' + code));
     resolve();
   }));
-  timeout = setTimeout(() => completion.reject(new Error('Browser checks timed out')), 30000);
+  timeout = setTimeout(() => completion.reject(new Error('Browser checks timed out while ' + lastCheck)), 30000);
   const report = JSON.parse(await completion.promise);
   assert.ok(!report.error, report.error);
   await fixture.verify(report.interop);
-  assert.equal(report.passed.length, 19);
+  assert.equal(report.passed.length, 22);
   for (const name of report.passed) process.stdout.write('PASS ' + name + '\n');
   process.stdout.write(engine + ': ' + report.passed.length + ' browser checks passed\n');
 } finally {
