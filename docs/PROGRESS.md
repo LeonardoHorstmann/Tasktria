@@ -152,3 +152,13 @@ The initial Web build, typecheck, lint, 72 Node tests and 20 WebKitGTK checks pa
 **Remaining.** Verify the production Pages workflow after publication and test a live synthetic round trip on Linux, Web and a physical Android device, including reconnecting after conflicting offline edits. Backup is outside the current scope by user request.
 
 **Final automated results.** Node passed 93 of 93 tests. Chrome and WebKitGTK each passed 27 of 27 on the final build. An intermediate Chrome run exposed a race when reopening an item immediately after saving and then posting a comment. The editor now closes after its pending workspace refresh finishes. Type checking, lint and static packaging passed. The Pages workflow structure and artifact path passed local checks. The Android debug APK built offline and its signature verified. Live acceptance is still pending. [Cross-client acceptance steps](SYNC_PROTOCOL.md#live-acceptance-check)
+
+## Linux command installation and Android build scripts
+
+**Done.** Installed the Linux CLI under `~/.local/bin/tasktria`. Verified version and help outside the checkout, repeated installation in a directory containing spaces, and confirmed that installation preserves a pre-existing unrelated command. The launcher uses the checkout and the Node executable selected during installation. This checkout keeps its build tools in the ignored `.build-tools/` directory.
+
+The Android script prepared the shared assets and completed the offline Gradle debug build. Its final output line matched the absolute APK path and the Android SDK verified the APK signature. All script acceptance checks passed. Physical device testing and release signing remain in the Android stage.
+
+## Landing page workspace link
+
+**Done locally.** Added **Open Tasktria Workspace** below the introduction in the repository README. An automated check followed the link and confirmed the deployed page returned HTTP 200 and contained the workspace. Publishing the README change to GitHub is pending.

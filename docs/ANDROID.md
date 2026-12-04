@@ -7,13 +7,10 @@ The preview reuses the Web workspace and wraps it in a Capacitor Android app. It
 The build machine needs Node.js 24, pnpm, JDK 21, Android SDK platform 36 and build tools 35.0.0. The pinned Capacitor generator creates the native host and Gradle wrapper in the ignored `apps/android/android/` directory. Keep native source changes in `apps/android/native/`.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm prepare:android
-cd apps/android/android
-./gradlew :app:assembleDebug
+./scripts/build-android.sh
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Copy it to a test phone and open it there to install the preview. To build the app's instrumentation APK, run `./gradlew :app:assembleDebugAndroidTest`. To execute those tests, attach an Android device or start an emulator and run `./gradlew :app:connectedDebugAndroidTest`. The test uses synthetic tokens and verifies profile separation, replacement and deletion.
+The script builds the shared Web assets, refreshes the native project, and prints the absolute APK path on its final line. Once the Gradle dependencies are cached, use `./scripts/build-android.sh --offline` for an offline build. For the Gradle commands below, change to `apps/android/android/` first. Copy it to a test phone and open it there to install the preview. To build the app's instrumentation APK, run `./gradlew :app:assembleDebugAndroidTest`. To execute those tests, attach an Android device or start an emulator and run `./gradlew :app:connectedDebugAndroidTest`. The test uses synthetic tokens and verifies profile separation, replacement and deletion.
 
 Use **New category** next to the category filter. Assign it when creating or editing a work item. Open an existing task and select **Promote to project** to make it available as a parent. Open **Custom fields** to create reusable definitions and **Comments** from a saved item. Select a category to rename or remove it, and review the confirmation before removing work.
 

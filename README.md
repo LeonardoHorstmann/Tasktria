@@ -12,6 +12,10 @@
 </p>
 
 <p align="center">
+  <strong><a href="https://leonardohorstmann.github.io/Tasktria/index.html">Open Tasktria Workspace</a></strong>
+</p>
+
+<p align="center">
   <img alt="Language: TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white">
   <img alt="Platforms: Linux, Android and Web" src="https://img.shields.io/badge/platforms-Linux%20%7C%20Android%20%7C%20Web-0D9488">
   <a href="LICENSE"><img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-blue.svg"></a>
@@ -58,12 +62,10 @@ The Android APK is compiled outside the device. The preview reuses the Web UI an
 
 ## Run the local CLI
 
-From the checkout, use Node.js 24 with built-in SQLite and pnpm 10.28.2.
+Run the installer once from the checkout with Node.js 24 and pnpm 10.28.2 available. It builds the CLI and installs a launcher in `~/.local/bin`. Keep the checkout in place. If your shell needs a PATH update, the installer prints the line to add to your shell startup file.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm build
-export PATH="$PWD/bin:$PATH"
+./scripts/install-linux.sh
 tasktria --help
 tasktria category add Research
 tasktria add "Review manuscript" --category Research --importance high --estimated-hours 1
